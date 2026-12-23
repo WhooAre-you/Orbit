@@ -14,10 +14,11 @@ A personal Android app that brings daily apps and custom tools together in one p
 
 ## Screens
 
-- **Home:** search on top, a "nearest thing" card, daily apps, my tools.
-- **Tools:** the built-in tools, each as its own page.
-- **Study:** study items in order, each opening its files.
-- **All:** every app on the phone with live search — the part that could later become the launcher's base.
+- **Home:** search on top, a "nearest thing" card, group filter chips, daily apps, my tools. Sections can be reordered or hidden (Tools > Home layout); apps are added, removed and reordered right on Home via Edit mode or long-press — nothing is fixed.
+- **Tools:** the built-in tools, each as its own page, plus Appearance (background/accent colors, presets or custom hex) and Home layout.
+- **Study:** subjects linked to folders on the phone (Storage Access Framework, no storage permission). PDF, images and video open inside Orbit; Word/PowerPoint open in an external viewer (Android has no built-in office renderer, and no heavy office library is bundled).
+- **All:** every app on the phone with live search and group filters — the part that could later become the launcher's base. Long-press pins to Home or adds to a group.
+- **Schedule:** user-created categories (e.g. exams, other) with filters; one category can be marked ★ priority so its nearest item always shows first on Home and is never displaced by other items. Items are fully editable (title, date, time, category), stored locally.
 
 App shortcuts open the app itself normally, without jumping into a specific page or chat.
 
@@ -27,7 +28,7 @@ Custom small programs live as tools inside Orbit instead of separately installed
 
 - **Scheduled automation tool** — the first tool: a small existing utility ported in as a module, running once a day with WorkManager. Its page shows the last run and its result, a "run now" button, and a notification if its sign-in expires instead of failing silently.
 - **Expenses** — light money/expense tracking, with a home card showing today's/month's spending.
-- **PDF tools** — merge, split, compress, images to PDF, PDF to images. Not a viewer; viewing stays with File Viewer.
+- **PDF tools** — in-app viewer (PdfRenderer, pinch zoom, pan) with highlight drawing saved per file+page, delete page, add blank/image page, save a copy with highlights drawn in, images to PDF, and merge PDFs. Edits always save as a new file chosen by the user; originals are never overwritten. Merging/editing re-renders pages as images, so text is no longer selectable in the output.
 - **Trim & compress** — trim and compress video and audio to save space, using Android's built-in APIs.
 - **My files** — cloud drive and course materials in one place.
 - **Screen recording / screenshot** — a later phase (annoying permissions).
@@ -41,7 +42,7 @@ Custom small programs live as tools inside Orbit instead of separately installed
 
 ## Status
 
-v0.1.0 shell is built: the four screens, app shortcuts with pinning, live app search, study list, placeholder tools, and the update checker. Plain Android Views + Kotlin stdlib only (no AndroidX/Compose), minSdk 29, APK under 1 MB.
+v0.2.0: editable schedule with categories and a ★ priority category on Home, Home edit mode (add/remove/reorder apps in place), user groups with filter chips on Home and All, reorderable/hideable home sections, appearance colors (presets + custom hex, default white/silver on true black), study subjects linked to phone folders with in-app PDF/image/video viewing, and PDF tools (highlight, delete/add page, images to PDF, merge). Plain Android Views + Kotlin stdlib only (no AndroidX/Compose), minSdk 29, APK under 1 MB, permissions unchanged (INTERNET + REQUEST_INSTALL_PACKAGES for OTA only).
 
 ## Updates
 

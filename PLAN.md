@@ -26,7 +26,7 @@ Configurable shortcuts to the user's most-used apps.
 Shortcuts open the app itself normally, without jumping into a specific page or chat .
 
 ## Tools
-- PDF tools: merge, compress, split, images to PDF, PDF to images. (Not a viewer; PowerPoint stays with File Viewer.)
+- PDF tools: in-app viewer with highlights, delete/add page, images to PDF, merge PDFs (v0.2.0). Word/PowerPoint open in an external viewer — no native Android office renderer, no heavy library bundled.
 - Video/audio trim and compress, mainly to save space.
 - My files: cloud drive and course materials.
 - Screen recording and screenshot: a later phase.
@@ -40,7 +40,8 @@ Not separately installed apps — tools inside the same app: each tool's code is
 - Expenses/money tracking: a light project he is working on, placed on the home page or in tools.
 
 ## Phases
-1. Dashboard shell: the four screens, app shortcuts, "All" search, study screen.
+1. Dashboard shell: the four screens, app shortcuts, "All" search, study screen. Done (v0.1.0).
+   v0.2.0 added: schedule with categories + ★ priority on Home, Home edit mode and groups/filters, reorderable/hideable home sections, appearance colors, study folders via SAF with in-app PDF/image/video, PDF highlight/edit/merge tools. Everything dynamic, nothing static; all data local.
 2. The bridge and chat.
 3. The scheduled automation tool as the first real tool, then the rest of the tools one by one.
 4. Optional launcher mode: becomes the home screen, with widgets if needed.
