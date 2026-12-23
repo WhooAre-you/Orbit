@@ -42,11 +42,11 @@ Custom small programs live as tools inside Orbit instead of separately installed
 
 ## Status
 
-v0.2.0: editable schedule with categories and a ★ priority category on Home, Home edit mode (add/remove/reorder apps in place), user groups with filter chips on Home and All, reorderable/hideable home sections, appearance colors (presets + custom hex, default white/silver on true black), study subjects linked to phone folders with in-app PDF/image/video viewing, and PDF tools (highlight, delete/add page, images to PDF, merge). Plain Android Views + Kotlin stdlib only (no AndroidX/Compose), minSdk 29, APK under 1 MB, permissions unchanged (INTERNET + REQUEST_INSTALL_PACKAGES for OTA only).
+v0.2.1: update check on every app open (throttled to once per 30 minutes) with automatic in-app download and progress, then an install prompt. v0.2.0: editable schedule with categories and a ★ priority category on Home, Home edit mode (add/remove/reorder apps in place), user groups with filter chips on Home and All, reorderable/hideable home sections, appearance colors (presets + custom hex, default white/silver on true black), study subjects linked to phone folders with in-app PDF/image/video viewing, and PDF tools (highlight, delete/add page, images to PDF, merge). Plain Android Views + Kotlin stdlib only (no AndroidX/Compose), minSdk 29, APK under 1 MB, permissions unchanged (INTERNET + REQUEST_INSTALL_PACKAGES for OTA only).
 
 ## Updates
 
-Orbit checks GitHub Releases for a newer version on app open (at most once a day, no background service) and from Tools > Check for updates. Android has no delta updates outside Google Play, so an update is a full APK download and install — the APK is small, so that is only a few MB. It always asks before downloading, and the installer only accepts packages signed with the same key as the installed app. Note: the checker uses the public GitHub API with no token, so release assets must be publicly downloadable for it to work.
+Orbit checks GitHub Releases for a newer version on every app open (throttled to at most once per 30 minutes, no background service) and from Tools > Check for updates. When a newer release exists it downloads automatically in-app with progress shown, then prompts to install — Android still requires the user's install confirmation outside Google Play, and there are no delta updates there, so an update is a full APK download and install; the APK is small, so that is only a few MB. A downloaded update that was postponed is reused instead of downloading again. The installer only accepts packages signed with the same key as the installed app. Note: the checker uses the public GitHub API with no token, so release assets must be publicly downloadable for it to work.
 
 ## Signing and CI
 
