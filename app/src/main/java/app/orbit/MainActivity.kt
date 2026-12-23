@@ -43,6 +43,10 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.util.Base64
 import android.widget.VideoView
 import org.json.JSONArray
 import org.json.JSONObject
@@ -131,6 +135,7 @@ class MainActivity : Activity() {
     // Pending SAF flows.
     private var pendingSubjectName: String? = null
     private var pendingExport: ((OutputStream) -> Unit)? = null
+    private var pendingCreate: ((Uri) -> Unit)? = null
     private var pendingImagePick: ((List<Uri>) -> Unit)? = null
     private var pendingPdfPick: ((List<Uri>) -> Unit)? = null
 
@@ -1491,8 +1496,11 @@ class MainActivity : Activity() {
         col.addView(cardView("Images to PDF", "Pick images, get one PDF", "▧") {
             pickImages { uris -> if (uris.isNotEmpty()) exportImagesToPdf(uris) }
         })
-        col.addView(cardView("Merge PDFs", "Pick PDFs in order, get one PDF", "⧉") {
-            pickPdfs(multiple = true) { uris -> if (uris.isNotEmpty()) exportMergedPdfs(uris) }
+        col.addView(cardView("Merge PDFs",
+            "Pick PDFs in order · text stays searchable", "⧉") {
+            confirmMerge {
+                pickPdfs(multiple = true) { uris -> if (uris.isNotEmpty()) exportMergedPdfs(uris) }
+            }
         })
         col.addView(sectionLabel("Notes"))
         col.addView(cardView("Notes", "Solution sheets: questions, steps, matrices", "✎") {
@@ -2600,8 +2608,10 @@ class MainActivity : Activity() {
                         6 -> deleteCurrentPage()
                         7 -> pickImages { uris ->
                             if (uris.isNotEmpty()) exportImagesToPdf(uris) }
-                        8 -> pickPdfs(multiple = true) { uris ->
-                            if (uris.isNotEmpty()) exportMergedPdfs(uris) }
+                        8 -> confirmMerge {
+                            pickPdfs(multiple = true) { uris ->
+                                if (uris.isNotEmpty()) exportMergedPdfs(uris) }
+                        }
                         9 -> savePdfCopy()
                         10 -> {
                             highlights.remove(pdfPage)
@@ -2886,24 +2896,176 @@ class MainActivity : Activity() {
         startExport("images.pdf") { out -> writePdf(out, uris.map { imagePageSpec(it) }) }
     }
 
+    /** Merge copies pages with pdf-lib (bundled asset, ~180 KB
+     *  compressed in the APK) so text, links and vectors survive and
+     *  the result stays searchable. The raster path is only a
+     *  disclosed fallback for files pdf-lib cannot open. */
+    private fun confirmMerge(onOk: () -> Unit) {
+        AlertDialog.Builder(this, R.style.OrbitDialog)
+            .setTitle(L.t("Merge PDFs"))
+            .setMessage(L.t("Pages are copied as-is: text stays selectable and searchable in the result. If a file cannot be opened that way, Orbit will ask before merging it as images instead. The original files stay unchanged."))
+            .setPositiveButton(L.t("Merge")) { _, _ -> onOk() }
+            .setNegativeButton(L.t("Cancel"), null)
+            .show()
+    }
+
     private fun exportMergedPdfs(uris: List<Uri>) {
-        startExport("merged.pdf") { out ->
-            val specs = mutableListOf<PageSpec>()
-            val opened = mutableListOf<Pair<PdfRenderer, ParcelFileDescriptor>>()
+        pendingCreate = { dest -> mergeWithPdfLib(uris, dest) }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_TITLE, "merged.pdf")
+        }
+        startActivityForResult(intent, REQ_CREATE)
+    }
+
+    /** Bridge between the hidden WebView running pdf-lib and the SAF
+     *  streams. Input is served in sequential base64 chunks (one file
+     *  open at a time) and output is written chunk by chunk, so the
+     *  Kotlin side never holds a whole file; pdf-lib itself holds the
+     *  parsed documents in the WebView while merging. */
+    private inner class MergeBridge(
+        private val uris: List<Uri>,
+        private val dest: Uri,
+        private val onDone: (Int) -> Unit,
+        private val onError: (String) -> Unit
+    ) {
+        private var input: java.io.InputStream? = null
+        private var inputIndex = -1
+        private var output: OutputStream? = null
+        @Volatile var finished = false
+
+        @JavascriptInterface fun inputCount(): Int = uris.size
+
+        @JavascriptInterface fun inputSize(index: Int): Long {
+            return try {
+                contentResolver.openAssetFileDescriptor(uris[index], "r")
+                    ?.use { it.length } ?: -1L
+            } catch (e: Exception) { -1L }
+        }
+
+        /** Next base64 chunk of file [index], "" at end of file. */
+        @JavascriptInterface fun readChunk(index: Int): String {
             try {
-                for (uri in uris) {
-                    val fd = contentResolver.openFileDescriptor(uri, "r") ?: continue
-                    val renderer = PdfRenderer(fd)
-                    opened.add(renderer to fd)
-                    for (i in 0 until renderer.pageCount) {
-                        specs.add(rendererPageSpec(renderer, i, null))
-                    }
+                if (index != inputIndex) {
+                    input?.close()
+                    input = contentResolver.openInputStream(uris[index])
+                    inputIndex = index
                 }
-                writePdf(out, specs)
-            } finally {
-                for ((r, fd) in opened) { try { r.close() } catch (e: Exception) {}
-                    try { fd.close() } catch (e: Exception) {} }
+                val buf = ByteArray(192 * 1024)
+                val n = input?.read(buf) ?: -1
+                if (n <= 0) { input?.close(); input = null; return "" }
+                return Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
+            } catch (e: Exception) { return "" }
+        }
+
+        @JavascriptInterface fun writeChunk(b64: String) {
+            try {
+                if (output == null)
+                    output = contentResolver.openOutputStream(dest, "wt")
+                output?.write(Base64.decode(b64, Base64.NO_WRAP))
+            } catch (e: Exception) {}
+        }
+
+        @JavascriptInterface fun done(pages: Int) {
+            if (finished) return; finished = true
+            try { output?.flush(); output?.close() } catch (e: Exception) {}
+            try { input?.close() } catch (e: Exception) {}
+            runOnUiThread { onDone(pages) }
+        }
+
+        @JavascriptInterface fun error(message: String) {
+            if (finished) return; finished = true
+            try { output?.close() } catch (e: Exception) {}
+            try { input?.close() } catch (e: Exception) {}
+            runOnUiThread { onError(message) }
+        }
+    }
+
+    private fun mergeWithPdfLib(uris: List<Uri>, dest: Uri) {
+        toast("Merging PDF…")
+        val web = WebView(this)
+        web.visibility = View.GONE
+        web.settings.javaScriptEnabled = true
+        content.addView(web, FrameLayout.LayoutParams(1, 1))
+        lateinit var bridge: MergeBridge
+        fun cleanup() {
+            try { content.removeView(web); web.destroy() } catch (e: Exception) {}
+        }
+        bridge = MergeBridge(uris, dest,
+            onDone = { pages ->
+                cleanup()
+                toast("PDF saved · $pages pages · text preserved")
+            },
+            onError = { message ->
+                cleanup()
+                // Disclosed raster fallback: never silently produce
+                // an image-only merge.
+                AlertDialog.Builder(this, R.style.OrbitDialog)
+                    .setTitle(L.t("Merge PDFs"))
+                    .setMessage(L.t("Orbit could not copy these pages with their text") +
+                        " (" + message.take(120) + "). " +
+                        L.t("Merge as images instead? Text will not be selectable or searchable in the result."))
+                    .setPositiveButton(L.t("Merge as images")) { _, _ ->
+                        toast("Saving PDF…")
+                        Thread {
+                            val ok = try {
+                                contentResolver.openOutputStream(dest, "wt")
+                                    ?.use { writeRasterMerge(it, uris) }
+                                true
+                            } catch (e: Exception) { false }
+                            runOnUiThread {
+                                toast(if (ok) "PDF saved (images)" else "Saving failed")
+                            }
+                        }.start()
+                    }
+                    .setNegativeButton(L.t("Cancel"), null)
+                    .show()
+            })
+        web.addJavascriptInterface(bridge, "OrbitMerge")
+        // Safety net: a hung merge falls back to the disclosed dialog.
+        web.postDelayed({
+            if (!bridge.finished) bridge.error("timed out")
+        }, 180_000)
+        web.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String) {
+                view.evaluateJavascript(MERGE_JS, null)
             }
+        }
+        web.loadDataWithBaseURL("file:///android_asset/",
+            "<html><head><meta charset='utf-8'>" +
+            "<script src='pdf-lib.min.js'></script></head><body></body></html>",
+            "text/html", "utf-8", null)
+    }
+
+    /** Raster fallback, page-by-page streaming: one source open at a
+     *  time, one 2x page bitmap alive at a time (recycled in
+     *  rendererPageSpec), so a 42-page merge peaks at a single page
+     *  bitmap (~8 MB for A4) plus PdfDocument's compressed store. */
+    private fun writeRasterMerge(out: OutputStream, uris: List<Uri>) {
+        val doc = PdfDocument()
+        var pageNo = 0
+        try {
+            for (uri in uris) {
+                val fd = contentResolver.openFileDescriptor(uri, "r") ?: continue
+                val renderer = PdfRenderer(fd)
+                try {
+                    for (i in 0 until renderer.pageCount) {
+                        val spec = rendererPageSpec(renderer, i, null)
+                        val page = doc.startPage(PdfDocument.PageInfo
+                            .Builder(spec.w, spec.h, ++pageNo).create())
+                        page.canvas.drawColor(Color.WHITE)
+                        spec.draw(page.canvas)
+                        doc.finishPage(page)
+                    }
+                } finally {
+                    try { renderer.close() } catch (e: Exception) {}
+                    try { fd.close() } catch (e: Exception) {}
+                }
+            }
+            doc.writeTo(out)
+        } finally {
+            doc.close()
         }
     }
 
@@ -5872,7 +6034,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) {
-            if (requestCode == REQ_CREATE) pendingExport = null
+            if (requestCode == REQ_CREATE) { pendingExport = null; pendingCreate = null }
             return
         }
         when (requestCode) {
@@ -5894,6 +6056,8 @@ class MainActivity : Activity() {
             }
             REQ_CREATE -> {
                 val uri = data.data ?: return
+                val createCb = pendingCreate
+                if (createCb != null) { pendingCreate = null; createCb(uri); return }
                 val writer = pendingExport ?: return
                 pendingExport = null
                 toast("Saving PDF…")
@@ -6205,6 +6369,59 @@ class MainActivity : Activity() {
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         private const val REQ_TREE = 11
         private const val REQ_CREATE = 12
+        private const val MERGE_JS = """
+            (async () => {
+              try {
+                const out = await PDFLib.PDFDocument.create();
+                const count = OrbitMerge.inputCount();
+                for (let i = 0; i < count; i++) {
+                  const size = OrbitMerge.inputSize(i);
+                  let bytes;
+                  if (size > 0) {
+                    bytes = new Uint8Array(size);
+                    let off = 0;
+                    while (off < size) {
+                      const b64 = OrbitMerge.readChunk(i);
+                      if (!b64) break;
+                      const bin = atob(b64);
+                      for (let j = 0; j < bin.length && off < size; j++)
+                        bytes[off++] = bin.charCodeAt(j);
+                    }
+                    if (off < size) bytes = bytes.slice(0, off);
+                  } else {
+                    const parts = []; let total = 0;
+                    while (true) {
+                      const b64 = OrbitMerge.readChunk(i);
+                      if (!b64) break;
+                      const bin = atob(b64);
+                      const part = new Uint8Array(bin.length);
+                      for (let j = 0; j < bin.length; j++)
+                        part[j] = bin.charCodeAt(j);
+                      parts.push(part); total += part.length;
+                    }
+                    bytes = new Uint8Array(total);
+                    let off = 0;
+                    for (const part of parts) { bytes.set(part, off); off += part.length; }
+                  }
+                  const src = await PDFLib.PDFDocument.load(bytes);
+                  const copied = await out.copyPages(src, src.getPageIndices());
+                  for (const page of copied) out.addPage(page);
+                }
+                const data = await out.save();
+                const CH = 192 * 1024;
+                for (let off = 0; off < data.length; off += CH) {
+                  const slice = data.subarray(off, Math.min(off + CH, data.length));
+                  let bin = '';
+                  for (let j = 0; j < slice.length; j += 8192)
+                    bin += String.fromCharCode.apply(null, slice.subarray(j, j + 8192));
+                  OrbitMerge.writeChunk(btoa(bin));
+                }
+                OrbitMerge.done(out.getPageCount());
+              } catch (e) {
+                OrbitMerge.error(String(e && e.message ? e.message : e));
+              }
+            })();
+        """
         private const val REQ_IMAGES = 13
         private const val REQ_PDFS = 14
         private val TOOLS = listOf(

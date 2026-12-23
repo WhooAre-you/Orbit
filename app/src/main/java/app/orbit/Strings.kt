@@ -157,6 +157,15 @@ object L {
         "Pick images, get one PDF" to "اختار صور وخد PDF واحد",
         "Merge PDFs" to "ادمج PDF",
         "Pick PDFs in order, get one PDF" to "اختار ملفات PDF بالترتيب وخد ملف واحد",
+        "Pick PDFs in order · text stays searchable"
+            to "اختار بالترتيب · النص يفضل قابل للبحث",
+        "Pages are copied as-is: text stays selectable and searchable in the result. If a file cannot be opened that way, Orbit will ask before merging it as images instead. The original files stay unchanged."
+            to "الصفحات بتتنسخ زي ما هي: النص يفضل يتحدد ويتفتش عليه في الناتج. لو ملف معرفش يتفتح كده، Orbit هيسأل قبل ما يدمجه كصور. الملفات الأصلية زي ما هي.",
+        "Orbit could not copy these pages with their text"
+            to "Orbit معرفش ينسخ الصفحات دي بنصها",
+        "Merge as images instead? Text will not be selectable or searchable in the result."
+            to "ادمج كصور بدل كده؟ النص مش هيتحدد ولا هيتفتش عليه في الناتج.",
+        "Merge as images" to "ادمج كصور",
         "Coming later" to "جاي بعدين",
         "Scheduled tool" to "أداة مجدولة",
         "Runs once a day on its own" to "بتشتغل مرة كل يوم لوحدها",

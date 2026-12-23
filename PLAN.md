@@ -56,7 +56,7 @@ An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the f
 ## v0.4.6-v0.4.8 open notes, first screen, overflow (2026-12-23)
 - General ease-of-use hub, not a study app. First screen: two big Open file / New note buttons, Recent files/notes (one tap resumes last place), then tools; same screen on first use, no onboarding; empty screens keep one clear action.
 - Notes: open page, title and free text directly on the page (no functionless empty card), optional flat blocks; drawing removed from the note editor in v0.4.8 (no pen/eraser/canvas), Undo kept for text/blocks. PDF Draw group unchanged.
-- PDF: page-note button returns to the same page/place; Edit PDF / Draw groups; annotations saved in-app and beside the original when writable; fit-width/fit-page; resume last page. Multi-PDF merge verified: two 21-page PDFs merged to a 42-page PDF.
+- PDF: page-note button returns to the same page/place; Edit PDF / Draw groups; annotations saved in-app and beside the original when writable; fit-width/fit-page; resume last page. Multi-PDF merge verified: two 21-page PDFs merged to a 42-page PDF. v0.5.5: merge copies pages with bundled pdf-lib (hidden WebView, chunked SAF stream bridge) so text stays selectable/searchable; raster merge is a disclosed fallback only, after asking, streaming page-by-page.
 - Math: stacked fractions and real matrix brackets/aligned columns; calculator compact, vertically scrollable, result visible, trimmed decimals.
 - Overflow: horizontal rows scroll with fading edge, scrollbar, end padding and a clear trailing chevron affordance that hides at the end. Verified at 720x1280 (home, note toolbar, calculator) and restored to 1080x2340 @420dpi.
 
