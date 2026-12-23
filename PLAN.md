@@ -50,6 +50,16 @@ Not separately installed apps — tools inside the same app: each tool's code is
 ## Prototype
 An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the four screens and the four tools (scheduled tool, expenses, PDF, trim/compress) as interactive pages with trial data that resets, in the same look as the conceptual image.
 
+## v0.4.9 calculator fits any screen height (2026-12-23)
+- Scale, not scroll: keypad rows are weighted to the height remaining after display/history; short screens shrink history lines first, then spacing/text. Scrolling is a last resort only below ~520dp. Same rule for other overflow rows: scrolling is a fallback, not the solution.
+
+## v0.4.6-v0.4.8 open notes, first screen, overflow (2026-12-23)
+- General ease-of-use hub, not a study app. First screen: two big Open file / New note buttons, Recent files/notes (one tap resumes last place), then tools; same screen on first use, no onboarding; empty screens keep one clear action.
+- Notes: open page, title and free text directly on the page (no functionless empty card), optional flat blocks; drawing removed from the note editor in v0.4.8 (no pen/eraser/canvas), Undo kept for text/blocks. PDF Draw group unchanged.
+- PDF: page-note button returns to the same page/place; Edit PDF / Draw groups; annotations saved in-app and beside the original when writable; fit-width/fit-page; resume last page. Multi-PDF merge verified: two 21-page PDFs merged to a 42-page PDF.
+- Math: stacked fractions and real matrix brackets/aligned columns; calculator compact, vertically scrollable, result visible, trimmed decimals.
+- Overflow: horizontal rows scroll with fading edge, scrollbar, end padding and a clear trailing chevron affordance that hides at the end. Verified at 720x1280 (home, note toolbar, calculator) and restored to 1080x2340 @420dpi.
+
 ## v0.4.4-v0.4.5 scientific calculator + system solver + full-screen fix (2026-12-23)
 - Scientific calculator stays (not removed): digits/basic ops, parentheses, percent, sign, roots, x^y/x², nth root, log/ln, sin/cos/tan + inverse via INV, factorial, 1/x, pi/e, memory, DEG/RAD toggle, recent history above the keypad, ANS. Insert-result lives in the block calculator dialog.
 - Matrix + unknowns beside it: det/inverse/multiply/add stay; new system block (insertable in any note block) and tool card. Two inputs: [A|b] coefficient grid, or typed equations (2x1 + 3x2 = 7) parsed into the grid. Unknowns x1..xn renamable. Exact-fraction Gaussian elimination with row-operation steps; unique / infinite (free variables named) / no solution.

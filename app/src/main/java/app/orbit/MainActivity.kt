@@ -40,6 +40,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.MediaController
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
@@ -55,7 +56,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Orbit v0.2: Home / Tools / Study / All.
+ * Orbit v0.2: Home / Tools / Files / All.
  *
  * Plain Android Views + Kotlin stdlib only, no background work, so the APK
  * stays tiny and idle battery use is ~zero. Everything the user arranges
@@ -141,7 +142,12 @@ class MainActivity : Activity() {
     private var pdfBitmap: Bitmap? = null
     private var regionBitmap: Bitmap? = null
     private var highlightMode = false
+    // none | highlight | selection | text | pen | marker | eraser
+    private var annotationMode = "none"
     private var highlights = HashMap<Int, MutableList<MutableList<Float>>>()
+    private var pdfTexts =
+        HashMap<Int, MutableList<Triple<Float, Float, String>>>()
+    private var annotationFileUri: Uri? = null
     private var highlightView: HighlightView? = null
     private var pdfPageLabel: TextView? = null
     private var pdfTitle = ""
@@ -159,14 +165,69 @@ class MainActivity : Activity() {
             layoutDirection = if (L.ar) View.LAYOUT_DIRECTION_RTL
                               else View.LAYOUT_DIRECTION_LTR
         }
+        // Edge-to-edge (target 35): keep content clear of the status
+        // and navigation bars; fullscreen insets shrink to zero.
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(
+                android.view.WindowInsets.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
         navView = buildNav()
         root.addView(navView)
         setContentView(root)
         showTab(currentTab)
+        handleShareIntent(intent)
         UpdateChecker.maybeCheck(this)
         startMinuteTicker()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    /** Share to Orbit: text/link -> note, PDF -> reader,
+     *  image -> photo note. */
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action != Intent.ACTION_SEND &&
+            intent.action != Intent.ACTION_VIEW) return
+        val type = intent.type ?: ""
+        val stream: Uri? = if (android.os.Build.VERSION.SDK_INT >= 33)
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        else @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        val data = intent.data
+        when {
+            type == "application/pdf" && (stream ?: data) != null ->
+                openPdf((stream ?: data)!!)
+            type.startsWith("image/") && stream != null -> {
+                val list = standaloneNotes()
+                val doc = NoteDoc(
+                    id = System.currentTimeMillis().toString(),
+                    imageUri = stream.toString())
+                list.add(0, doc); saveStandaloneNotes(list)
+                openStandaloneNote(doc.id)
+            }
+            else -> {
+                val text = listOfNotNull(
+                    intent.getStringExtra(Intent.EXTRA_SUBJECT),
+                    intent.getStringExtra(Intent.EXTRA_TEXT))
+                    .joinToString("\n").trim()
+                if (text.isNotEmpty()) {
+                    val list = standaloneNotes()
+                    val doc = NoteDoc(
+                        id = System.currentTimeMillis().toString(),
+                        body = text)
+                    list.add(0, doc); saveStandaloneNotes(list)
+                    openStandaloneNote(doc.id)
+                }
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -291,7 +352,7 @@ class MainActivity : Activity() {
     // ---------- chrome ----------
 
     private fun buildNav(): View {
-        val labels = listOf("⌂\nHome", "⚙\nTools", "▤\nStudy", "▦\nAll").map { L.t(it) }
+        val labels = listOf("⌂\nHome", "⚙\nTools", "▤\nFiles", "▦\nAll").map { L.t(it) }
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(card)
@@ -355,25 +416,124 @@ class MainActivity : Activity() {
 
     private fun homeScreen(): View {
         countdownTexts.clear(); countdownRings.clear()
-        val col = column()
-        col.addView(title(greeting()))
-        col.addView(TextView(this).apply {
-            text = SimpleDateFormat("EEEE, d MMMM", L.locale()).format(Date())
-            textSize = 14f; setTextColor(textDim); setPaddingRelative(0, 0, 0, dp(16))
-        })
-        col.addView(searchBox("⌕  Search apps and tools") { q ->
-            if (q.isNotBlank()) {
-                content.removeAllViews(); content.addView(allScreen(q))
-                navButtons.forEachIndexed { i, b -> b.setTextColor(if (i == 3) accent else textDim) }
+        val col = column().apply {
+            setPaddingRelative(dp(16), dp(16), dp(16), dp(110))
+        }
+        // First screen, same on first use: two big clear actions.
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun bigButton(label: String, icon: String, primary: Boolean,
+                      onClick: () -> Unit) = TextView(this).apply {
+            text = "$icon\n" + L.t(label)
+            textSize = 19f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setLineSpacing(0f, 1.25f)
+            setTextColor(if (primary) onAccent else textMain)
+            background = rounded(if (primary) accent else card, dp(20))
+            setPaddingRelative(dp(10), dp(24), dp(10), dp(24))
+            layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                marginEnd = if (primary) dp(6) else 0
+                marginStart = if (primary) 0 else dp(6)
+            }
+            setOnClickListener { onClick() }
+        }
+        actions.addView(bigButton("Open file", "▤", true) {
+            pickPdfs(multiple = false) { uris ->
+                uris.firstOrNull()?.let { openPdf(it) }
             }
         })
+        actions.addView(bigButton("New note", "✎", false) {
+            val list = standaloneNotes()
+            val doc = NoteDoc(id = System.currentTimeMillis().toString())
+            list.add(0, doc); saveStandaloneNotes(list)
+            openStandaloneNote(doc.id)
+        })
+        col.addView(actions)
+        col.addView(searchBox("⌕  Search apps, notes, files") { q ->
+            if (q.isNotBlank()) showUnifiedSearch(q)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
+                .apply { topMargin = dp(12); bottomMargin = dp(4) }
+        })
+        // Recent: files and notes, one tap resumes the last place.
+        // Hidden entirely when empty (Open file / New note above
+        // are already the clear action).
+        val recent = mutableListOf<Triple<Long, String, () -> Unit>>()
+        val seenRecent = mutableSetOf<String>()
+        fun recentKey(kind: String, name: String) =
+            kind + ":" + name.trim().lowercase()
+        try {
+            val arr = JSONArray(prefs.getString("recent_files", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uri = Uri.parse(o.optString("uri"))
+                val name = Uri.decode(
+                    o.optString("name").ifEmpty { displayName(uri) }).trim()
+                if (name.isEmpty()) continue
+                if (!seenRecent.add(recentKey("file", name))) continue
+                val page = prefs.getInt("resume_" + highlightKey(uri), 0)
+                recent.add(Triple(o.optLong("at"), "▤  " + L.iso(name) +
+                    "  ·  " + L.t("Page") + " " + (page + 1)) {
+                    openPdf(uri)
+                })
+            }
+        } catch (e: Exception) {}
+        for ((idx, doc) in standaloneNotes().withIndex()) {
+            val at = doc.id.toLongOrNull() ?: (1_000_000L - idx)
+            // Untitled empty notes never appear in Recent.
+            val raw = doc.title.ifEmpty {
+                doc.body.lines().firstOrNull { it.isNotBlank() } ?: ""
+            }
+            val name = Uri.decode(raw).trim()
+            if (name.isEmpty()) continue
+            if (!seenRecent.add(recentKey("note", name))) continue
+            recent.add(Triple(at, "✎  " + L.iso(name)) {
+                openStandaloneNote(doc.id)
+            })
+        }
+        val topRecent = recent.sortedByDescending { it.first }.take(5)
+        if (topRecent.isNotEmpty()) {
+            col.addView(sectionLabel("Recent"))
+            for ((_, label, open) in topRecent)
+                col.addView(cardView(label, "", null, chevron = false) { open() })
+        }
+        // Tools.
+        col.addView(sectionLabel("Tools"))
+        val toolRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        toolRow.addView(chip("∑ " + L.t("Calculator"), false) {
+            showCalculatorTool()
+        })
+        toolRow.addView(chip("▦ " + L.t("Matrix calculator"), false) {
+            showMatrixCalculatorTool()
+        })
+        toolRow.addView(chip("x₁ " + L.t("System of equations"), false) {
+            showSystemTool()
+        })
+        toolRow.addView(chip("⇄ " + L.t("Converter"), false) {
+            showConverter { }
+        })
+        toolRow.addView(chip("◷ " + L.t("Schedule"), false) {
+            showSchedule()
+        })
+        col.addView(hScroll(toolRow))
         val hidden = hiddenSections()
         for (section in homeSections()) {
             if (section in hidden) continue
             when (section) {
-                "nearest" -> addNearestSection(col)
-                "groups" -> col.addView(groupChips())
-                "apps" -> addAppsSection(col)
+                "nearest" -> {
+                    val now = System.currentTimeMillis()
+                    if (scheduleItems().any { it.at > now })
+                        addNearestSection(col)
+                }
+                "groups" -> if (groups().isNotEmpty())
+                    col.addView(groupChips())
+                "apps" -> {
+                    val pkgs = homePkgs().filter { appByPkg(it) != null }
+                    if (pkgs.isNotEmpty() || editMode)
+                        addAppsSection(col)
+                }
                 "tools" -> {
                     col.addView(sectionLabel("My tools"))
                     col.addView(toolGrid())
@@ -572,10 +732,8 @@ class MainActivity : Activity() {
             row.addView(c)
         }
         row.addView(chip("+ Group", false) { createGroup { showTab(0) } })
-        return HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPaddingRelative(0, dp(18), 0, 0)
-            addView(row)
+        return hScroll(row).apply {
+            setPaddingRelative(0, dp(18), dp(16), dp(6))
         }
     }
 
@@ -853,10 +1011,7 @@ class MainActivity : Activity() {
                 }
             }
         })
-        return HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-        }
+        return hScroll(row)
     }
 
     private fun schedCategoryMenu(c: SchedCategory) {
@@ -1062,10 +1217,8 @@ class MainActivity : Activity() {
                     View.VISIBLE else View.GONE
         }
         refreshCats()
-        box.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+        box.addView(hScroll(catRow).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) }
-            addView(catRow)
         })
         box.addView(priorityRow)
         var chosenSubjectId = existing?.subjectId ?: ""
@@ -1167,6 +1320,162 @@ class MainActivity : Activity() {
         }
     }
 
+    /** One search over apps, notes, schedule and subjects/folders. */
+    private fun showUnifiedSearch(q: String) {
+        val col = column()
+        col.addView(backTitle("Search") { showTab(0) })
+        col.addView(hint("\u201C" + q + "\u201D"))
+        val notes = standaloneNotes().filter {
+            it.title.contains(q, true) || it.body.contains(q, true) ||
+            it.blocks.any { b -> b.text.contains(q, true) }
+        }
+        if (notes.isNotEmpty()) {
+            col.addView(sectionLabel("Notes"))
+            for (doc in notes) col.addView(cardView(
+                doc.title.ifEmpty { L.t("Note") },
+                doc.body.lines().firstOrNull { it.isNotBlank() } ?: "",
+                "✎") { openStandaloneNote(doc.id) })
+        }
+        val items = scheduleItems().filter { it.title.contains(q, true) }
+        if (items.isNotEmpty()) {
+            col.addView(sectionLabel("Schedule"))
+            for (item in items) col.addView(cardView(item.title,
+                formatWhen(item.at), "◷") { showSchedule() })
+        }
+        val subs = subjects().filter { it.name.contains(q, true) }
+        if (subs.isNotEmpty()) {
+            col.addView(sectionLabel("Files"))
+            for (sub in subs) col.addView(cardView(sub.name, "", "▤") {
+                openSubjectRoot(sub)
+            })
+        }
+        val foundApps = apps.filter { it.label.contains(q, true) }
+        if (foundApps.isNotEmpty()) {
+            col.addView(sectionLabel("Apps"))
+            for (app in foundApps.take(20)) col.addView(cardView(
+                app.label, "", "▦") { launchApp(app.pkg) })
+        }
+        if (notes.isEmpty() && items.isEmpty() && subs.isEmpty() &&
+            foundApps.isEmpty())
+            col.addView(hint("No results"))
+        if (notes.isEmpty() && items.isEmpty() && subs.isEmpty() &&
+            foundApps.isEmpty())
+            col.addView(chip("⌂ " + L.t("Home"), true) { showTab(0) })
+        showOverlay(scroll(col)) { showTab(0) }
+    }
+
+    // ---------- Training (MCQ file) ----------
+    private data class Mcq(val q: String, val options: List<String>,
+                           val answer: Int)
+
+    private fun parseMcq(text: String): List<Mcq> {
+        val out = mutableListOf<Mcq>()
+        val trimmed = text.trim()
+        if (trimmed.startsWith("[")) {
+            try {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val opts = mutableListOf<String>()
+                    val oa = o.optJSONArray("options") ?: JSONArray()
+                    for (j in 0 until oa.length()) opts.add(oa.optString(j))
+                    val ansRaw = o.opt("answer")
+                    val ans = when (ansRaw) {
+                        is Number -> ansRaw.toInt()
+                        is String -> ansRaw.trim().uppercase()
+                            .firstOrNull()?.let { it - 'A' } ?: -1
+                        else -> -1
+                    }
+                    if (opts.size >= 2 && ans in opts.indices)
+                        out.add(Mcq(o.optString("question"), opts, ans))
+                }
+                return out
+            } catch (e: Exception) { /* fall through to text */ }
+        }
+        var q: String? = null
+        var opts = mutableListOf<String>()
+        var ans = -1
+        fun flush() {
+            if (q != null && opts.size >= 2 && ans in opts.indices)
+                out.add(Mcq(q!!, opts.toList(), ans))
+            q = null; opts = mutableListOf(); ans = -1
+        }
+        for (raw in text.lines()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("Q:", true) ||
+                line.startsWith("Question:", true) -> {
+                    flush(); q = line.substringAfter(":").trim()
+                }
+                Regex("""^[A-Da-d][).]\s+""").containsMatchIn(line) ->
+                    opts.add(line.replace(
+                        Regex("""^[A-Da-d][).]\s+"""), ""))
+                line.startsWith("Answer:", true) -> {
+                    val v = line.substringAfter(":").trim()
+                    ans = v.uppercase().firstOrNull()?.let { it - 'A' }
+                        ?: -1
+                    flush()
+                }
+                line.isNotEmpty() && q != null && opts.isEmpty() ->
+                    q = q + " " + line
+            }
+        }
+        flush()
+        return out
+    }
+
+    private fun showTraining(questions: List<Mcq>) {
+        var index = 0
+        var score = 0
+        var answered = false
+        lateinit var render: () -> Unit
+        render = {
+            val col = column()
+            col.addView(backTitle("Training") { showTab(1) })
+            if (index >= questions.size) {
+                col.addView(title(L.t("Score") +
+                    "  $score / ${questions.size}"))
+                col.addView(cardView("Training",
+                    "MCQ file, one question at a time", "✓") {
+                    showTab(1)
+                })
+            } else {
+                val mcq = questions[index]
+                col.addView(hint("${index + 1} / ${questions.size}" +
+                    "   ·   " + L.t("Score") + " $score"))
+                col.addView(TextView(this).apply {
+                    text = mcq.q; textSize = 19f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(textMain)
+                    setPaddingRelative(0, dp(10), 0, dp(14))
+                })
+                mcq.options.forEachIndexed { i, opt ->
+                    col.addView(cardView(
+                        "${'A' + i})  $opt", "", "") {
+                        if (!answered) {
+                            answered = true
+                            if (i == mcq.answer) score++
+                            render()
+                        }
+                    })
+                }
+                if (answered) {
+                    col.addView(hint(
+                        if (questions[index].answer >= 0)
+                            L.t("Correct") + ": " +
+                                "${'A' + mcq.answer}) " +
+                                mcq.options[mcq.answer]
+                        else ""))
+                    col.addView(chip(L.t("Next") + " ›", true) {
+                        index++; answered = false; render()
+                    })
+                }
+            }
+            showOverlay(scroll(col)) { showTab(1) }
+        }
+        render()
+    }
+
     // ---------- Tools ----------
 
     private fun toolsScreen(): View {
@@ -1193,6 +1502,25 @@ class MainActivity : Activity() {
         col.addView(cardView("Calculator", "Normal and matrix calculator", "∑") {
             showCalculatorTool()
         })
+        col.addView(sectionLabel("Training"))
+        col.addView(cardView("Training",
+            "MCQ file, one question at a time", "✓") {
+            pickTextFile { uri ->
+                Thread {
+                    val text = try {
+                        contentResolver.openInputStream(uri)?.use {
+                            it.readBytes().toString(Charsets.UTF_8)
+                        } ?: ""
+                    } catch (e: Exception) { "" }
+                    val qs = parseMcq(text)
+                    runOnUiThread {
+                        if (qs.isEmpty())
+                            toast("No questions found in this file")
+                        else showTraining(qs)
+                    }
+                }.start()
+            }
+        })
         col.addView(sectionLabel("Code"))
         col.addView(cardView("HTML editor", "Write HTML, preview below", "⌨") {
             showCodeFiles("html")
@@ -1215,9 +1543,18 @@ class MainActivity : Activity() {
                 toast("$name is coming in a later version")
             })
         }
-        col.addView(cardView("Check for updates", "Orbit ${UpdateChecker.currentVersion(this)}", "↻") {
-            UpdateChecker.checkNow(this)
-        })
+        val updateSub = "Orbit ${UpdateChecker.currentVersion(this)}" +
+            (UpdateChecker.lastResult(this)?.let { " · $it" } ?: "")
+        lateinit var updateCard: View
+        updateCard = cardView("Check for updates", updateSub, "↻") {
+            val texts = (updateCard as LinearLayout).getChildAt(1) as LinearLayout
+            val sub = texts.getChildAt(1) as TextView
+            sub.text = "Orbit ${UpdateChecker.currentVersion(this)} · " + L.t("Checking…")
+            UpdateChecker.checkNow(this) { result ->
+                sub.text = "Orbit ${UpdateChecker.currentVersion(this)} · $result"
+            }
+        }
+        col.addView(updateCard)
         return scroll(col)
     }
 
@@ -1226,7 +1563,7 @@ class MainActivity : Activity() {
         val shown = listOf(
             "PDF tools" to "Open, highlight, merge",
             "Schedule" to "Your nearest things",
-            "Study files" to "Subject folders",
+            "My files" to "Your folders",
             "All apps" to "Search everything"
         )
         var i = 0
@@ -1235,11 +1572,11 @@ class MainActivity : Activity() {
             for (j in 0 until 2) {
                 val (name, desc) = shown[i + j]
                 val icons = mapOf("PDF tools" to "▤", "Schedule" to "◷",
-                    "Study files" to "▤", "All apps" to "▦")
+                    "My files" to "▤", "All apps" to "▦")
                 val c = cardView(name, desc, icons[name], chevron = false) {
                     when (name) {
                         "Schedule" -> showSchedule()
-                        "Study files" -> showTab(2)
+                        "My files" -> showTab(2)
                         "All apps" -> showTab(3)
                         else -> showTab(1)
                     }
@@ -1298,9 +1635,7 @@ class MainActivity : Activity() {
             val c = Color.parseColor(hex)
             row.addView(chip(name, c == current) { onPick(c) })
         }
-        return HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; addView(row)
-        }
+        return hScroll(row)
     }
 
     private fun hexInputRow(hintText: String, onColor: (Int) -> Unit): View {
@@ -1397,7 +1732,7 @@ class MainActivity : Activity() {
 
     private fun studyScreen(): View {
         val col = column()
-        col.addView(title("Study"))
+        col.addView(title("Files"))
         col.addView(hint("Link each subject to its folder on the phone. Files open inside Orbit: PDF, images and video. Word/PowerPoint open in your file viewer app."))
         val list = subjects()
         if (list.isEmpty()) col.addView(hint("No subjects yet."))
@@ -1413,6 +1748,7 @@ class MainActivity : Activity() {
                 pendingSubjectName = name.ifBlank { null }
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
                 startActivityForResult(intent, REQ_TREE)
             }
@@ -1468,10 +1804,8 @@ class MainActivity : Activity() {
                 if (i != stack.lastIndex) openSubject(s, stack.take(i + 1))
             })
         }
-        col.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPaddingRelative(0, 0, 0, dp(10))
-            addView(crumbs)
+        col.addView(hScroll(crumbs).apply {
+            setPaddingRelative(0, 0, dp(16), dp(10))
         })
         if (stack.size > 1) {
             col.addView(chip("⌂  " + L.t("Back to subject"), false) {
@@ -1755,15 +2089,141 @@ class MainActivity : Activity() {
         val back = backTo ?: { showTab(2) }
         val col = column()
         col.addView(viewerTitle(name, back))
-        val video = VideoView(this)
-        val controller = MediaController(this)
-        controller.setAnchorView(video)
-        video.setMediaController(controller)
+        val video = VideoView(this).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        val stage = FrameLayout(this)
+        // Poster from the first frame: never a blank rectangle.
+        val poster = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(card)
+        }
+        Thread {
+            try {
+                val r = MediaMetadataRetriever()
+                r.setDataSource(this, uri)
+                val bmp = r.getFrameAtTime(0,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                r.release()
+                if (bmp != null) runOnUiThread { poster.setImageBitmap(bmp) }
+            } catch (e: Exception) {}
+        }.start()
+        // Explicit failure state with an external-player escape.
+        val errorBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            background = rounded(card, dp(16))
+            setPaddingRelative(dp(16), dp(16), dp(16), dp(16))
+        }
+        errorBox.addView(TextView(this).apply {
+            text = L.t("This video cannot be played in Orbit " +
+                "(unsupported codec or damaged file).")
+            textSize = 16f; setTextColor(textMain)
+        })
+        errorBox.addView(chip(L.t("Open in external player"), true) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "video/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            } catch (e: Exception) {
+                toast("No external player found")
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP)
+                .apply { topMargin = dp(12) }
+        })
+        var failed = false
+        fun showVideoError() {
+            if (failed) return
+            failed = true
+            poster.visibility = View.GONE
+            video.visibility = View.GONE
+            stage.visibility = View.GONE
+            errorBox.visibility = View.VISIBLE
+        }
         video.setVideoURI(uri)
-        video.setOnPreparedListener { it.start() }
-        video.setOnErrorListener { _, _, _ -> toast("Could not play this video"); true }
-        col.addView(video, LinearLayout.LayoutParams(MATCH, dp(280)))
-        col.addView(hint("Tap the video for play/pause and seek controls."))
+        // Own controls: always visible play/pause, progress, time.
+        fun toggleVideo() {
+            if (video.isPlaying) video.pause()
+            else {
+                // Restart from the beginning after completion.
+                if (video.duration > 0 &&
+                    video.currentPosition >= video.duration - 500)
+                    video.seekTo(0)
+                video.start()
+            }
+        }
+        val playBtn = chip("❚❚", false) { toggleVideo() }
+        val seek = SeekBar(this).apply { max = 1000 }
+        val timeLabel = TextView(this).apply {
+            text = "0:00 / 0:00"; textSize = 13f; setTextColor(textMain)
+        }
+        fun fmt(ms: Int): String {
+            val sec = max(0, ms / 1000)
+            return "%d:%02d".format(sec / 60, sec % 60)
+        }
+        var seeking = false
+        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                if (fromUser && video.duration > 0)
+                    timeLabel.text = fmt(video.duration * p / 1000) +
+                        " / " + fmt(video.duration)
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) { seeking = true }
+            override fun onStopTrackingTouch(sb: SeekBar?) {
+                seeking = false
+                if (video.duration > 0)
+                    video.seekTo(video.duration * (sb?.progress ?: 0) / 1000)
+            }
+        })
+        val ticker = object : Runnable {
+            override fun run() {
+                if (video.duration > 0) {
+                    if (!seeking) seek.progress =
+                        (1000L * video.currentPosition / video.duration).toInt()
+                    timeLabel.text = fmt(video.currentPosition) +
+                        " / " + fmt(video.duration)
+                }
+                playBtn.text = if (video.isPlaying) "❚❚" else "▶"
+                video.postDelayed(this, 500)
+            }
+        }
+        video.setOnPreparedListener { mp ->
+            mp.setOnInfoListener { _, what, _ ->
+                if (what == android.media.MediaPlayer
+                        .MEDIA_INFO_VIDEO_RENDERING_START)
+                    poster.visibility = View.GONE
+                false
+            }
+            mp.start()
+            video.post(ticker)
+            // Watchdog: prepared but never actually plays = codec fail.
+            video.postDelayed({
+                if (!failed && video.duration > 0 &&
+                    video.currentPosition == 0 && !video.isPlaying)
+                    showVideoError()
+            }, 6000)
+        }
+        video.setOnErrorListener { _, _, _ ->
+            showVideoError()
+            true
+        }
+        video.setOnClickListener { toggleVideo() }
+        stage.addView(video, FrameLayout.LayoutParams(MATCH, dp(280)))
+        stage.addView(poster, FrameLayout.LayoutParams(MATCH, dp(280)))
+        col.addView(stage, LinearLayout.LayoutParams(MATCH, dp(280)))
+        col.addView(errorBox, LinearLayout.LayoutParams(MATCH, WRAP)
+            .apply { topMargin = dp(12) })
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        controls.addView(playBtn)
+        controls.addView(seek, LinearLayout.LayoutParams(0, WRAP, 1f))
+        controls.addView(timeLabel)
+        col.addView(controls)
+        col.addView(hint("Tap the video or the button to play/pause."))
         showOverlay(scroll(col)) { video.stopPlayback(); back() }
     }
 
@@ -1796,10 +2256,31 @@ class MainActivity : Activity() {
         pdfUri = uri
         viewerReturn = backTo
         pdfRuns = null; pdfSearchRect = null; pdfSearchPage = -1
-        pdfPage = 0
-        highlightMode = false
+        pdfPage = prefs.getInt("resume_" + highlightKey(uri), 0)
+            .coerceIn(0, (pdfRenderer?.pageCount ?: 1) - 1)
+        highlightMode = false; annotationMode = "none"
         pdfTitle = displayName(uri)
+        try {
+            contentResolver.takePersistableUriPermission(uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) { /* best effort */ }
+        try {
+            val arr = JSONArray(prefs.getString("recent_files", "[]") ?: "[]")
+            val out = JSONArray()
+            out.put(JSONObject().put("uri", uri.toString())
+                .put("name", pdfTitle)
+                .put("at", System.currentTimeMillis()))
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("uri") != uri.toString() && out.length() < 10)
+                    out.put(o)
+            }
+            prefs.edit().putString("recent_files", out.toString()).apply()
+        } catch (e: Exception) {}
         highlights = loadHighlights(uri)
+        pdfTexts = loadPdfTexts(uri)
+        annotationFileUri = null
+        loadAnnotationsFile(uri)
         // Prefetch search text in the background so the first search
         // returns immediately instead of waiting on extraction.
         val searchUri = uri
@@ -1838,8 +2319,8 @@ class MainActivity : Activity() {
         includeFontPadding = false
         setLineSpacing(0f, 1.2f)
         typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        setTextColor(if (selected) onAccent else textMain)
-        background = rounded(if (selected) accent else card, dp(12))
+        setTextColor(if (selected) textMain else textMain)
+        background = rounded(if (selected) blend(bg, accent, 0.18f) else card, dp(12))
         setPaddingRelative(dp(4), dp(8), dp(4), dp(8))
         layoutParams = LinearLayout.LayoutParams(0, WRAP, weight).apply {
             marginStart = dp(3); marginEnd = dp(3)
@@ -1989,6 +2470,16 @@ class MainActivity : Activity() {
         top.addView(chip("›", false) { gotoPage(pdfPage + 1) })
         top.addView(chip("⌕", false) { showPdfSearch() })
         lateinit var toggleChrome: () -> Unit
+        lateinit var fitChip: TextView
+        fitChip = chip(L.t(if (prefs.getBoolean("pdf_fit_width", false))
+            "Fit page" else "Fit width"), false) {
+            val now = !prefs.getBoolean("pdf_fit_width", false)
+            prefs.edit().putBoolean("pdf_fit_width", now).apply()
+            fitChip.text = L.t(if (now) "Fit page" else "Fit width")
+            highlightView?.fitWidth = now
+            highlightView?.invalidate()
+        }
+        top.addView(fitChip)
         top.addView(chip("⛶", false) { toggleChrome() })
         top.addView(TextView(this).apply {
             text = "✕"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD
@@ -2002,6 +2493,7 @@ class MainActivity : Activity() {
         root.addView(top)
 
         val hv = HighlightView(this)
+        hv.fitWidth = prefs.getBoolean("pdf_fit_width", false)
         highlightView = hv
         hv.onSwipePage = { delta -> gotoPage(pdfPage + delta) }
         hv.onZoomSettled = { zoom ->
@@ -2014,55 +2506,125 @@ class MainActivity : Activity() {
         }
         hv.onPanSettled = { if (hv.currentZoom() > 1.05f) renderVisibleRegion() }
         hv.onEdgeClose = { closePdfToFiles() }
+        hv.onTextTap = { nx, ny ->
+            textDialog("Add text", "Text", "") { raw ->
+                if (raw.isNotBlank()) {
+                    pdfTexts.getOrPut(pdfPage) { mutableListOf() }
+                        .add(Triple(nx, ny, raw.trim()))
+                    savePdfTexts(); hv.invalidate()
+                }
+            }
+        }
         root.addView(hv, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        // Bottom toolbar: four grouped actions, secondary ones in Pages sheet.
+        // Bottom toolbar: grouped tools only.
+        // Edit PDF = text + highlight + selection (+ page ops, export).
+        // Draw = pen + marker + eraser.
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPaddingRelative(0, dp(10), 0, 0)
         }
-        lateinit var highlightBtn: TextView
-        fun refreshHighlightBtn() {
-            highlightBtn.text = "✎\n" + L.t(if (highlightMode) "Highlight ON" else "Highlight")
-            highlightBtn.setTextColor(if (highlightMode) onAccent else textMain)
-            highlightBtn.background = rounded(if (highlightMode) accent else card, dp(12))
-            highlightBtn.typeface = if (highlightMode) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
-        highlightBtn = toolButton("✎", "Mark", highlightMode) {
-            highlightMode = !highlightMode; refreshHighlightBtn()
-        }
-        bar.addView(highlightBtn)
-        bar.addView(toolButton("✎", "Notes", true) { togglePdfNoteSheet() })
-        bar.addView(toolButton("↩", "Undo", false) {
-            val strokes = highlights[pdfPage]
-            if (!strokes.isNullOrEmpty()) {
-                strokes.removeAt(strokes.size - 1)
-                saveHighlights(); hv.invalidate()
+        lateinit var editBtn: TextView
+        lateinit var drawBtn: TextView
+        fun refreshGroupBtns() {
+            val editModes = setOf("highlight", "selection", "text")
+            val drawModes = setOf("pen", "marker", "eraser")
+            for ((btn, modes, icon, label) in listOf(
+                    listOf(editBtn, editModes, "✎", "Edit PDF"),
+                    listOf(drawBtn, drawModes, "✒", "Draw"))) {
+                @Suppress("UNCHECKED_CAST")
+                val b = btn as TextView
+                @Suppress("UNCHECKED_CAST")
+                val sel = annotationMode in (modes as Set<String>)
+                b.text = "$icon\n" + L.t(label as String)
+                b.setTextColor(if (sel) onAccent else textMain)
+                b.background = rounded(if (sel) accent else card, dp(12))
+                b.typeface = if (sel) Typeface.DEFAULT_BOLD
+                             else Typeface.DEFAULT
             }
-        })
-        bar.addView(toolButton("＋", "New", false) {
-            AlertDialog.Builder(this, R.style.OrbitDialog).setTitle(L.t("Add page after ${pdfPage + 1}"))
-                .setItems(arrayOf(L.t("Blank page"), "Image page")) { _, which ->
-                    if (which == 0) addBlankPage()
-                    else pickImages { uris -> uris.firstOrNull()?.let { addImagePage(it) } }
+        }
+        fun setMode(mode: String) {
+            annotationMode = if (annotationMode == mode) "none" else mode
+            highlightMode = annotationMode in
+                setOf("highlight", "selection", "pen", "marker")
+            refreshGroupBtns()
+            if (annotationMode != "none")
+                toast(when (annotationMode) {
+                    "highlight" -> L.t("Highlight")
+                    "selection" -> L.t("Selection")
+                    "text" -> L.t("Text")
+                    "pen" -> L.t("Pen")
+                    "marker" -> L.t("Marker")
+                    else -> L.t("Eraser")
+                })
+        }
+        fun mark(mode: String) = if (annotationMode == mode) "● " else ""
+        bar.addView(toolButton("✎", "Note", false) { togglePdfNoteSheet() })
+        editBtn = toolButton("✎", "Edit PDF", false) {
+            AlertDialog.Builder(this, R.style.OrbitDialog)
+                .setTitle(L.t("Edit PDF"))
+                .setItems(arrayOf(
+                    mark("text") + "T  " + L.t("Text"),
+                    mark("highlight") + "▬  " + L.t("Highlight"),
+                    mark("selection") + "▭  " + L.t("Selection"),
+                    "∑  " + L.t("Solve selection"),
+                    "↩  " + L.t("Undo"),
+                    "＋  " + L.t("New"),
+                    "✕  " + L.t("Delete"),
+                    "▧  " + L.t("Pics"),
+                    "⧉  " + L.t("Merge"),
+                    "⤓  " + L.t("Save annotated copy"),
+                    "⌫  " + L.t("Clear page annotations")
+                )) { _, which ->
+                    when (which) {
+                        0 -> setMode("text")
+                        1 -> setMode("highlight")
+                        2 -> setMode("selection")
+                        3 -> solvePdfSelection()
+                        4 -> {
+                            val strokes = highlights[pdfPage]
+                            if (!strokes.isNullOrEmpty()) {
+                                strokes.removeAt(strokes.size - 1)
+                                saveHighlights(); hv.invalidate()
+                            }
+                        }
+                        5 -> AlertDialog.Builder(this, R.style.OrbitDialog)
+                            .setTitle(L.t("Add page after ${pdfPage + 1}"))
+                            .setItems(arrayOf(L.t("Blank page"),
+                                L.t("Image page"))) { _, w ->
+                                if (w == 0) addBlankPage()
+                                else pickImages { uris ->
+                                    uris.firstOrNull()?.let { addImagePage(it) }
+                                }
+                            }.show()
+                        6 -> deleteCurrentPage()
+                        7 -> pickImages { uris ->
+                            if (uris.isNotEmpty()) exportImagesToPdf(uris) }
+                        8 -> pickPdfs(multiple = true) { uris ->
+                            if (uris.isNotEmpty()) exportMergedPdfs(uris) }
+                        9 -> savePdfCopy()
+                        10 -> {
+                            highlights.remove(pdfPage)
+                            pdfTexts.remove(pdfPage)
+                            saveHighlights(); savePdfTexts(); hv.invalidate()
+                        }
+                    }
                 }.show()
-        })
-        bar.addView(toolButton("✕", "Delete", false) { deleteCurrentPage() })
-        bar.addView(toolButton("▧", "Pics", false) {
-            pickImages { uris -> if (uris.isNotEmpty()) exportImagesToPdf(uris) }
-        })
-        bar.addView(toolButton("⧉", "Merge", false) {
-            pickPdfs(multiple = true) { uris -> if (uris.isNotEmpty()) exportMergedPdfs(uris) }
-        })
-        bar.addView(toolButton("⋯", "More", false) {
-            AlertDialog.Builder(this, R.style.OrbitDialog).setTitle(pdfTitle)
-                .setItems(arrayOf(L.t("Save copy with highlights"),
-                    L.t("Clear highlights on this page"))) { _, which ->
-                    if (which == 0) savePdfCopy()
-                    else { highlights.remove(pdfPage); saveHighlights(); hv.invalidate() }
+        }
+        bar.addView(editBtn)
+        drawBtn = toolButton("✒", "Draw", false) {
+            AlertDialog.Builder(this, R.style.OrbitDialog)
+                .setTitle(L.t("Draw"))
+                .setItems(arrayOf(
+                    mark("pen") + "✎  " + L.t("Pen"),
+                    mark("marker") + "▬  " + L.t("Marker"),
+                    mark("eraser") + "⌫  " + L.t("Eraser")
+                )) { _, which ->
+                    setMode(listOf("pen", "marker", "eraser")[which])
                 }.show()
-        })
-        bar.addView(toolButton("⌄", "", false, weight = 0.55f) { toggleChrome() })
+        }
+        bar.addView(drawBtn)
+        bar.addView(toolButton("⌄", "", false, weight = 0.45f) { toggleChrome() })
         root.addView(bar)
         var chromeVisible = true
         toggleChrome = {
@@ -2172,13 +2734,16 @@ class MainActivity : Activity() {
         highlightView?.setPage(bmp, pw, ph, keepTransform)
         if (old != null && old !== bmp) old.recycle()
         pdfPageLabel?.text = "${pdfPage + 1} / ${renderer.pageCount}"
+        pdfUri?.let { prefs.edit()
+            .putInt("resume_" + highlightKey(it), pdfPage).apply() }
     }
 
     /** One output page: size in points plus how to draw it. */
     private class PageSpec(val w: Int, val h: Int, val draw: (Canvas) -> Unit)
 
     private fun rendererPageSpec(renderer: PdfRenderer, index: Int,
-                                 strokes: List<List<Float>>?): PageSpec {
+                                 strokes: List<List<Float>>?,
+                                 texts: List<Triple<Float, Float, String>>? = null): PageSpec {
         val (w, h) = synchronized(pdfLock) {
             val page = renderer.openPage(index)
             val dims = page.width to page.height
@@ -2194,29 +2759,61 @@ class MainActivity : Activity() {
             canvas.drawBitmap(bmp, null, RectF(0f, 0f, w.toFloat(), h.toFloat()), null)
             bmp.recycle()
             if (!strokes.isNullOrEmpty()) drawStrokes(canvas, strokes, w.toFloat(), h.toFloat())
+            if (!texts.isNullOrEmpty()) drawPdfTexts(canvas, texts, w.toFloat(), h.toFloat())
           }
         }
     }
 
-    private fun drawStrokes(canvas: Canvas, strokes: List<List<Float>>, w: Float, h: Float) {
-        val paint = Paint().apply {
-            color = Color.argb(90, 255, 235, 59)
-            style = Paint.Style.STROKE
-            strokeWidth = w * 0.03f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            isAntiAlias = true
-        }
+    // Stroke encoding: optional header -1 highlight, -2 pen,
+    // -3 marker, -4 selection rectangle; then normalized points.
+    // Legacy strokes without a header are highlights.
+    private fun drawStrokes(canvas: Canvas, strokes: List<List<Float>>,
+                            w: Float, h: Float) {
         for (stroke in strokes) {
             if (stroke.size < 4) continue
+            val strokeStyle = if (stroke[0] < 0f) stroke[0].toInt() else -1
+            val pts = if (stroke[0] < 0f) stroke.drop(1) else stroke
+            if (pts.size < 4) continue
+            val paint = Paint().apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                isAntiAlias = true
+                when (strokeStyle) {
+                    -2 -> { color = Color.rgb(20, 20, 24)
+                            strokeWidth = w * 0.006f }
+                    -3 -> { color = Color.argb(110, 255, 145, 0)
+                            strokeWidth = w * 0.035f }
+                    -4 -> { color = Color.argb(90, 255, 235, 59)
+                            this.style = Paint.Style.FILL }
+                    else -> { color = Color.argb(90, 255, 235, 59)
+                              strokeWidth = w * 0.03f }
+                }
+            }
+            if (strokeStyle == -4) {
+                canvas.drawRect(RectF(
+                    min(pts[0], pts[2]) * w, min(pts[1], pts[3]) * h,
+                    max(pts[0], pts[2]) * w, max(pts[1], pts[3]) * h), paint)
+                continue
+            }
             val path = Path()
-            path.moveTo(stroke[0] * w, stroke[1] * h)
+            path.moveTo(pts[0] * w, pts[1] * h)
             var i = 2
-            while (i + 1 < stroke.size) {
-                path.lineTo(stroke[i] * w, stroke[i + 1] * h); i += 2
+            while (i + 1 < pts.size) {
+                path.lineTo(pts[i] * w, pts[i + 1] * h); i += 2
             }
             canvas.drawPath(path, paint)
         }
+    }
+
+    private fun drawPdfTexts(canvas: Canvas,
+        texts: List<Triple<Float, Float, String>>, w: Float, h: Float) {
+        val paint = Paint().apply {
+            color = Color.rgb(180, 30, 30); isAntiAlias = true
+            textSize = w * 0.032f; typeface = Typeface.DEFAULT_BOLD
+        }
+        for ((x, y, t) in texts)
+            canvas.drawText(t, x * w, y * h, paint)
     }
 
     private fun writePdf(out: OutputStream, specs: List<PageSpec>) {
@@ -2238,7 +2835,7 @@ class MainActivity : Activity() {
         val specs = mutableListOf<PageSpec>()
         for (i in 0 until renderer.pageCount) {
             if (i == skipPage) continue
-            specs.add(rendererPageSpec(renderer, i, highlights[i]))
+            specs.add(rendererPageSpec(renderer, i, highlights[i], pdfTexts[i]))
             if (i == insertAfter && inserted != null) specs.add(inserted)
         }
         if (insertAfter >= renderer.pageCount && inserted != null) specs.add(inserted)
@@ -2342,6 +2939,18 @@ class MainActivity : Activity() {
         startActivityForResult(intent, REQ_PDFS)
     }
 
+    private fun pickTextFile(onPick: (Uri) -> Unit) {
+        pendingPdfPick = { uris -> uris.firstOrNull()?.let(onPick) }
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/plain", "application/json", "text/markdown"))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivityForResult(intent, REQ_PDFS)
+    }
+
     private fun displayName(uri: Uri): String {
         var name = "Document.pdf"
         try {
@@ -2387,8 +2996,150 @@ class MainActivity : Activity() {
             obj.put(page.toString(), arr)
         }
         prefs.edit().putString(highlightKey(uri), obj.toString()).apply()
+        writeAnnotationsFile()
     }
 
+
+
+    private fun loadPdfTexts(uri: Uri):
+            HashMap<Int, MutableList<Triple<Float, Float, String>>> {
+        val out = HashMap<Int, MutableList<Triple<Float, Float, String>>>()
+        try {
+            val obj = JSONObject(prefs.getString(
+                "txt_" + highlightKey(uri), "{}") ?: "{}")
+            for (key in obj.keys()) {
+                val arr = obj.getJSONArray(key)
+                val list = mutableListOf<Triple<Float, Float, String>>()
+                for (i in 0 until arr.length()) {
+                    val a = arr.getJSONArray(i)
+                    list.add(Triple(a.getDouble(0).toFloat(),
+                        a.getDouble(1).toFloat(), a.getString(2)))
+                }
+                out[key.toInt()] = list
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+    private fun savePdfTexts() {
+        val uri = pdfUri ?: return
+        val obj = JSONObject()
+        for ((page, texts) in pdfTexts) {
+            val arr = JSONArray()
+            for ((x, y, t) in texts) arr.put(JSONArray(listOf(x, y, t)))
+            obj.put(page.toString(), arr)
+        }
+        prefs.edit().putString("txt_" + highlightKey(uri), obj.toString()).apply()
+        writeAnnotationsFile()
+    }
+
+    /** Annotations live in the app (prefs) AND, when the folder grant
+     *  allows writing, in "<name>.orbit-annotations.json" beside the
+     *  original file, so reopening the same file restores them and an
+     *  annotated copy can be exported later. Best-effort: a read-only
+     *  grant silently keeps the in-app copy. */
+    private fun annotationsJson(): String {
+        val root = JSONObject()
+        val hl = JSONObject()
+        for ((page, strokes) in highlights) {
+            val arr = JSONArray()
+            for (st in strokes) arr.put(JSONArray(st))
+            hl.put(page.toString(), arr)
+        }
+        root.put("highlights", hl)
+        val tx = JSONObject()
+        for ((page, texts) in pdfTexts) {
+            val arr = JSONArray()
+            for ((x, y, t) in texts) arr.put(JSONArray(listOf(x, y, t)))
+            tx.put(page.toString(), arr)
+        }
+        root.put("texts", tx)
+        return root.toString()
+    }
+    private fun siblingAnnotationsUri(uri: Uri, create: Boolean): Uri? {
+        return try {
+            val docId = DocumentsContract.getDocumentId(uri)
+            if (!docId.contains('/')) return null
+            val parentId = docId.substringBeforeLast('/')
+            val name = pdfTitle + ".orbit-annotations.json"
+            val children = DocumentsContract
+                .buildChildDocumentsUriUsingTree(uri, parentId)
+            contentResolver.query(children, arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME),
+                null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(1) == name)
+                        return DocumentsContract
+                            .buildDocumentUriUsingTree(uri, c.getString(0))
+                }
+            }
+            if (!create) return null
+            val parentUri = DocumentsContract
+                .buildDocumentUriUsingTree(uri, parentId)
+            DocumentsContract.createDocument(contentResolver, parentUri,
+                "application/json", name)
+        } catch (e: Exception) { null }
+    }
+    private fun loadAnnotationsFile(uri: Uri) {
+        Thread {
+            val fileUri = siblingAnnotationsUri(uri, create = false)
+                ?: return@Thread
+            annotationFileUri = fileUri
+            try {
+                val text = contentResolver.openInputStream(fileUri)
+                    ?.bufferedReader()?.readText() ?: return@Thread
+                val root = JSONObject(text)
+                val hl = root.optJSONObject("highlights")
+                if (hl != null && hl.length() > 0) {
+                    val map = HashMap<Int, MutableList<MutableList<Float>>>()
+                    for (key in hl.keys()) {
+                        val arr = hl.getJSONArray(key)
+                        val strokes = mutableListOf<MutableList<Float>>()
+                        for (i in 0 until arr.length()) {
+                            val pts = arr.getJSONArray(i)
+                            strokes.add((0 until pts.length())
+                                .map { pts.getDouble(it).toFloat() }
+                                .toMutableList())
+                        }
+                        map[key.toInt()] = strokes
+                    }
+                    if (pdfUri == uri) highlights = map
+                }
+                val tx = root.optJSONObject("texts")
+                if (tx != null && tx.length() > 0) {
+                    val map = HashMap<Int,
+                        MutableList<Triple<Float, Float, String>>>()
+                    for (key in tx.keys()) {
+                        val arr = tx.getJSONArray(key)
+                        val list = mutableListOf<Triple<Float, Float, String>>()
+                        for (i in 0 until arr.length()) {
+                            val a = arr.getJSONArray(i)
+                            list.add(Triple(a.getDouble(0).toFloat(),
+                                a.getDouble(1).toFloat(), a.getString(2)))
+                        }
+                        map[key.toInt()] = list
+                    }
+                    if (pdfUri == uri) pdfTexts = map
+                }
+                runOnUiThread { highlightView?.invalidate() }
+            } catch (e: Exception) {}
+        }.start()
+    }
+    private fun writeAnnotationsFile() {
+        val uri = pdfUri ?: return
+        val json = annotationsJson()
+        Thread {
+            try {
+                val fileUri = annotationFileUri
+                    ?: siblingAnnotationsUri(uri, create = true)
+                    ?: return@Thread
+                annotationFileUri = fileUri
+                contentResolver.openOutputStream(fileUri, "wt")?.use {
+                    it.write(json.toByteArray())
+                }
+            } catch (e: Exception) {}
+        }.start()
+    }
 
     // ---------- Solution sheet / Notes ----------
     // One editor, two entries: a draggable sheet over the PDF page
@@ -2408,7 +3159,11 @@ class MainActivity : Activity() {
         var id: String = "",
         var title: String = "",
         var subjectId: String? = null,
-        var blocks: MutableList<NoteStep> = mutableListOf()
+        var blocks: MutableList<NoteStep> = mutableListOf(),
+        // Open page: free writing; blocks are optional inserts.
+        var body: String = "",
+        var drawings: MutableList<MutableList<Float>> = mutableListOf(),
+        var imageUri: String = ""
     )
 
     private fun stepToJson(s: NoteStep): JSONObject = JSONObject().apply {
@@ -2428,10 +3183,20 @@ class MainActivity : Activity() {
     private fun docToJson(d: NoteDoc): JSONObject = JSONObject().apply {
         put("id", d.id); put("title", d.title); put("subject", d.subjectId ?: "")
         put("b", JSONArray(d.blocks.map { stepToJson(it) }))
+        put("body", d.body); put("img", d.imageUri)
+        put("draw", JSONArray(d.drawings.map { JSONArray(it) }))
     }
     private fun docFromJson(o: JSONObject): NoteDoc {
         val d = NoteDoc(o.optString("id"), o.optString("title"),
-            o.optString("subject").ifEmpty { null })
+            o.optString("subject").ifEmpty { null },
+            body = o.optString("body"),
+            imageUri = o.optString("img"))
+        val dra = o.optJSONArray("draw")
+        if (dra != null) for (i in 0 until dra.length()) {
+            val pts = dra.optJSONArray(i) ?: continue
+            d.drawings.add((0 until pts.length())
+                .map { pts.optDouble(it).toFloat() }.toMutableList())
+        }
         val ba = o.optJSONArray("b")
         if (ba != null) {
             for (i in 0 until ba.length())
@@ -2498,6 +3263,7 @@ class MainActivity : Activity() {
         val notesKey = pdfNotesKey(uri)
         val oldNotes = prefs.getString(notesKey, "{}")
         val oldHl = HashMap(highlights)
+        val oldTx = HashMap(pdfTexts)
         fun shift(page: Int): Int? = when {
             deletedPage != null ->
                 if (page == deletedPage) null else if (page > deletedPage) page - 1 else page
@@ -2516,11 +3282,14 @@ class MainActivity : Activity() {
         val newHl = HashMap<Int, MutableList<MutableList<Float>>>()
         for ((p, strokes) in highlights) shift(p)?.let { newHl[it] = strokes }
         highlights = newHl
-        saveHighlights()
+        val newTx = HashMap<Int, MutableList<Triple<Float, Float, String>>>()
+        for ((p, texts) in pdfTexts) shift(p)?.let { newTx[it] = texts }
+        pdfTexts = newTx
+        saveHighlights(); savePdfTexts()
         showUndoBar(L.t("Notes and highlights moved with the pages")) {
             prefs.edit().putString(notesKey, oldNotes).apply()
-            highlights = oldHl
-            saveHighlights()
+            highlights = oldHl; pdfTexts = oldTx
+            saveHighlights(); savePdfTexts()
             highlightView?.invalidate()
         }
     }
@@ -2598,6 +3367,108 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    /** Math line with true stacked fractions: numerator over a bar
+     *  over denominator, never slash form. Parses -12/5 tokens. */
+    private inner class MathText(
+        private val raw: String,
+        private val sizeSp: Float = 15f,
+        private val color: Int = textMain,
+        private val bold: Boolean = false,
+        private val mono: Boolean = false
+    ) : View(this@MainActivity) {
+        private val paint = Paint().apply {
+            isAntiAlias = true; color = this@MathText.color
+            textSize = sizeSp * resources.displayMetrics.scaledDensity
+            typeface = when {
+                mono && bold -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                mono -> Typeface.MONOSPACE
+                bold -> Typeface.DEFAULT_BOLD
+                else -> Typeface.DEFAULT
+            }
+        }
+        private val fracPaint = Paint(paint).apply {
+            textSize = paint.textSize * 0.82f
+        }
+        private val linePaint = Paint().apply {
+            isAntiAlias = true; color = this@MathText.color
+            strokeWidth = max(1f, paint.textSize * 0.055f)
+        }
+        // Segment: Triple(text, numerator, denominator); text null = fraction.
+        private val segs: List<Triple<String?, String, String>> = run {
+            val out = mutableListOf<Triple<String?, String, String>>()
+            val re = Regex("""(-?\d+)/(-?\d+)""")
+            var last = 0
+            for (m in re.findAll(raw)) {
+                if (m.range.first > last)
+                    out.add(Triple(raw.substring(last, m.range.first), "", ""))
+                var n = m.groupValues[1]; var d = m.groupValues[2]
+                if (d.startsWith("-")) {
+                    d = d.drop(1)
+                    n = if (n.startsWith("-")) n.drop(1) else "-$n"
+                }
+                out.add(Triple(null, n, d))
+                last = m.range.last + 1
+            }
+            if (last < raw.length)
+                out.add(Triple(raw.substring(last), "", ""))
+            if (out.isEmpty()) out.add(Triple(raw, "", ""))
+            out
+        }
+        private fun segW(seg: Triple<String?, String, String>): Float =
+            if (seg.first != null) paint.measureText(seg.first)
+            else max(fracPaint.measureText(seg.second),
+                fracPaint.measureText(seg.third)) + paint.textSize * 0.35f
+        override fun onMeasure(wSpec: Int, hSpec: Int) {
+            val w = segs.sumOf { segW(it).toDouble() }.toFloat()
+            val hasFrac = segs.any { it.first == null }
+            val h = if (hasFrac) paint.textSize * 2.05f
+                    else paint.textSize * 1.35f
+            setMeasuredDimension(
+                resolveSize(w.toInt() + paddingLeft + paddingRight, wSpec),
+                resolveSize(h.toInt() + paddingTop + paddingBottom, hSpec))
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            var x = paddingLeft.toFloat()
+            val midY = height / 2f
+            val fm = paint.fontMetrics
+            val baseY = midY - (fm.ascent + fm.descent) / 2f
+            val ffm = fracPaint.fontMetrics
+            for (seg in segs) {
+                val w = segW(seg)
+                if (seg.first != null) {
+                    canvas.drawText(seg.first!!, x, baseY, paint)
+                } else {
+                    run {
+                        val nw = fracPaint.measureText(seg.second)
+                        val dw = fracPaint.measureText(seg.third)
+                        canvas.drawText(seg.second, x + (w - nw) / 2f,
+                            midY - paint.textSize * 0.14f -
+                                (ffm.ascent + ffm.descent) / 2f -
+                                fracPaint.textSize * 0.42f, fracPaint)
+                        canvas.drawLine(x + paint.textSize * 0.06f, midY,
+                            x + w - paint.textSize * 0.06f, midY, linePaint)
+                        canvas.drawText(seg.third, x + (w - dw) / 2f,
+                            midY + paint.textSize * 0.14f -
+                                (ffm.ascent + ffm.descent) / 2f +
+                                fracPaint.textSize * 0.42f, fracPaint)
+                    }
+                }
+                x += w
+            }
+        }
+    }
+    private fun mathLine(text: String, sizeSp: Float = 15f,
+                         color: Int = textMain, bold: Boolean = false,
+                         mono: Boolean = false): View =
+        MathText(text, sizeSp, color, bold, mono).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            setPaddingRelative(0, dp(2), 0, dp(2))
+        }
+    private fun hasFraction(text: String) =
+        Regex("""-?\d+/-?\d+""").containsMatchIn(text)
+
     private fun matrixValues(step: NoteStep): List<List<Frac>>? {
         val out = mutableListOf<List<Frac>>()
         for (row in step.rows) {
@@ -2647,15 +3518,31 @@ class MainActivity : Activity() {
     private fun showNotesList() {
         val col = column()
         col.addView(backTitle("Notes") { showTab(1) })
-        col.addView(cardView("New note", "Free blocks: question, step or note", "✎") {
+        col.addView(cardView("New note", "Open page: write, insert blocks", "✎") {
             val list = standaloneNotes()
             val doc = NoteDoc(
                 id = System.currentTimeMillis().toString(),
-                title = L.t("Note") + " " + (list.size + 1),
+                title = "",
                 blocks = mutableListOf())
             list.add(0, doc)
             saveStandaloneNotes(list)
             openStandaloneNote(doc.id)
+        })
+        col.addView(cardView("Photo note",
+            "Pick a photo, write under it", "▧") {
+            pickImages { uris ->
+                val uri = uris.firstOrNull() ?: return@pickImages
+                try {
+                    contentResolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (e: Exception) { /* best effort */ }
+                val list = standaloneNotes()
+                val doc = NoteDoc(
+                    id = System.currentTimeMillis().toString(),
+                    imageUri = uri.toString())
+                list.add(0, doc); saveStandaloneNotes(list)
+                openStandaloneNote(doc.id)
+            }
         })
         val notes = standaloneNotes()
         if (notes.isEmpty()) col.addView(hint("No notes yet."))
@@ -2663,7 +3550,10 @@ class MainActivity : Activity() {
             val subject = subjects().firstOrNull { it.id == doc.subjectId }?.name
             val sub = listOfNotNull(
                 subject?.let { L.iso(it) },
-                "${doc.blocks.size} " + L.t("blocks")).joinToString(" · ")
+                doc.body.lines().firstOrNull { it.isNotBlank() },
+                if (doc.blocks.isEmpty()) null
+                else "${doc.blocks.size} " + L.t("blocks"))
+                .joinToString(" · ")
             val card = cardView(doc.title.ifEmpty { L.t("Note") }, sub, "✎") {
                 openStandaloneNote(doc.id)
             }
@@ -2715,7 +3605,7 @@ class MainActivity : Activity() {
         val doc = standaloneNotes().firstOrNull { it.id == id } ?: return
         val col = column().apply { setPaddingRelative(dp(20), dp(24), dp(20), dp(10)) }
         col.addView(backTitle(doc.title.ifEmpty { "Notes" }) { showNotesList() })
-        val editor = buildNoteEditor(doc) {
+        val editor = buildNoteEditor(doc, openPage = true) {
             val list = standaloneNotes()
             val idx = list.indexOfFirst { it.id == id }
             if (idx >= 0) list[idx] = doc else list.add(0, doc)
@@ -2727,6 +3617,78 @@ class MainActivity : Activity() {
 
     // ----- sheet over the PDF page -----
     private var noteSheet: View? = null
+    /** Extract text inside the last selection rectangle and solve it:
+     *  equations open the system solver, anything else the calculator
+     *  expression evaluator. Text stays editable before solving. */
+    private fun solvePdfSelection() {
+        val uri = pdfUri ?: return
+        val rect = highlights[pdfPage]?.lastOrNull {
+            it.firstOrNull() == -4f && it.size >= 5
+        }
+        fun showDialog(initial: String) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(dp(20), dp(12), dp(20), dp(4))
+            }
+            val input = EditText(this).apply {
+                setText(initial)
+                hint = "2x1 + 3x2 = 7"
+                textSize = 16f; setTextColor(textMain)
+                setHintTextColor(textDim)
+                background = rounded(card, dp(12))
+                setPaddingRelative(dp(14), dp(12), dp(14), dp(12))
+                minLines = 2
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
+            }
+            box.addView(input)
+            if (initial.isBlank()) box.addView(hint(
+                "No text found in the selection. Type it here."))
+            AlertDialog.Builder(this, R.style.OrbitDialog)
+                .setTitle(L.t("Solve selection"))
+                .setView(box)
+                .setNegativeButton(L.t("Close"), null)
+                .setPositiveButton(L.t("Solve")) { _, _ ->
+                    val text = input.text.toString().trim()
+                    val parsed = parseEquations(text)
+                    if (parsed != null) {
+                        showSystemTool(NoteStep(type = "step",
+                            matrix = true, label = "System",
+                            text = parsed.first.joinToString(","),
+                            rows = parsed.second.map { row ->
+                                row.map { it.toString() }.toMutableList()
+                            }.toMutableList()))
+                    } else {
+                        val v = ExprParser(
+                            text.replace("=", " ").trim()
+                                .split(Regex("\\s+")).lastOrNull() ?: ""
+                        ).parse()
+                        toast(if (v == null) "Could not read that"
+                              else "= " + v.toString()
+                                  .trimEnd('0').trimEnd('.'))
+                    }
+                }.show()
+        }
+        if (rect == null) { showDialog(""); return }
+        val x1 = min(rect[1], rect[3]); val x2 = max(rect[1], rect[3])
+        val y1 = min(rect[2], rect[4]); val y2 = max(rect[2], rect[4])
+        Thread {
+            val runs = pdfRuns ?: try {
+                contentResolver.openInputStream(uri)?.use {
+                    PdfText.extract(it.readBytes())
+                } ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+            pdfRuns = runs
+            val inside = runs.filter { r ->
+                r.page == pdfPage &&
+                (r.left + r.right) / 2f in x1..x2 &&
+                (r.top + r.bottom) / 2f in y1..y2
+            }.sortedWith(compareBy({ it.top }, { it.left }))
+            val text = inside.joinToString(" ") { it.text.trim() }
+                .replace(Regex("\\s+"), " ").trim()
+            runOnUiThread { showDialog(text) }
+        }.start()
+    }
+
     private fun togglePdfNoteSheet() {
         val existing = noteSheet
         if (existing != null) {
@@ -2787,26 +3749,83 @@ class MainActivity : Activity() {
             setOnClickListener { togglePdfNoteSheet() }
         })
         sheet.addView(head)
-        sheet.addView(buildNoteEditor(doc) { savePdfPageNote(uri, page, doc) },
+        sheet.addView(buildNoteEditor(doc, openPage = true, showTitle = false) { savePdfPageNote(uri, page, doc) },
             LinearLayout.LayoutParams(MATCH, 0, 1f))
         noteSheet = sheet
         content.addView(sheet)
     }
+
 
     // ----- the shared editor: free blocks, no imposed shape -----
     // A note is a list of user-added blocks (question / step / note,
     // any order). Each block: type chip on top (tap to change), free
     // text or a matrix grid, insert buttons (matrix / calculator /
     // converter), drag handle to reorder, long-press menu.
-    private fun buildNoteEditor(doc: NoteDoc, save: () -> Unit): View {
+    private fun buildNoteEditor(doc: NoteDoc, openPage: Boolean = false,
+                                showTitle: Boolean = openPage,
+                                save: () -> Unit): View {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { isFillViewport = true }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPaddingRelative(0, dp(6), 0, dp(90))
+            setPaddingRelative(0, dp(6), 0, dp(40))
         }
         scroll.addView(col)
         lateinit var render: () -> Unit
+        // Undo for text/blocks (drawing removed from notes): snapshot
+        // title/body/blocks before each structural change.
+        val undoStack = mutableListOf<String>()
+        fun snapshot(): String = JSONObject().apply {
+            put("title", doc.title); put("body", doc.body)
+            put("blocks", JSONArray(doc.blocks.map { stepToJson(it) }))
+        }.toString()
+        fun pushUndo() {
+            undoStack.add(snapshot())
+            if (undoStack.size > 30) undoStack.removeAt(0)
+        }
+        // Typing undo: snapshot before a burst of typing (1.5s gap).
+        var lastTextPush = 0L
+        var applyingUndo = false
+        fun pushTextUndo() {
+            if (applyingUndo) return
+            val now = System.currentTimeMillis()
+            if (now - lastTextPush > 4000) {
+                pushUndo(); lastTextPush = now
+            }
+        }
+        fun doUndo() {
+            if (undoStack.isEmpty()) { toast(L.t("Nothing to undo")); return }
+            val o = JSONObject(undoStack.removeAt(undoStack.size - 1))
+            doc.title = o.optString("title"); doc.body = o.optString("body")
+            doc.blocks.clear()
+            val arr = o.optJSONArray("blocks")
+            if (arr != null) for (i in 0 until arr.length())
+                doc.blocks.add(stepFromJson(arr.getJSONObject(i)))
+            save()
+            applyingUndo = true
+            render()
+            applyingUndo = false
+            lastTextPush = 0L
+        }
+        // Persistent open-page views (survive block re-renders).
+        val titleField = EditText(this).apply {
+            setText(doc.title)
+            hint = L.t("Title")
+            textSize = 26f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textMain); setHintTextColor(textDim)
+            background = null; setSingleLine(true)
+            setPaddingRelative(dp(4), dp(10), dp(4), dp(2))
+            addTextChangedListener(simpleWatcher { pushTextUndo(); doc.title = it; save() })
+        }
+        val bodyField = EditText(this).apply {
+            setText(doc.body)
+            hint = L.t("Write freely…")
+            textSize = 17f; setTextColor(textMain); setHintTextColor(textDim)
+            background = null; setSingleLine(false); minLines = 4
+            gravity = Gravity.TOP
+            setPaddingRelative(dp(4), dp(8), dp(4), dp(8))
+            addTextChangedListener(simpleWatcher { pushTextUndo(); doc.body = it; save() })
+        }
 
         fun typeName(type: String): String = L.t(when (type) {
             "question" -> "Question"
@@ -2814,6 +3833,7 @@ class MainActivity : Activity() {
             else -> "Note"
         })
         fun addBlock(after: Int, block: NoteStep) {
+            pushUndo()
             doc.blocks.add((after + 1).coerceIn(0, doc.blocks.size), block)
             save(); render()
         }
@@ -2836,6 +3856,7 @@ class MainActivity : Activity() {
                 .setItems(items.toTypedArray()) { _, which ->
                     when (which) {
                         0 -> {
+                            pushUndo()
                             val removed = doc.blocks.removeAt(index)
                             save(); render()
                             showUndoBar(L.t("Block deleted")) {
@@ -2845,6 +3866,7 @@ class MainActivity : Activity() {
                             }
                         }
                         1 -> {
+                            pushUndo()
                             doc.blocks.add(index + 1,
                                 stepFromJson(stepToJson(block)))
                             save(); render()
@@ -2864,6 +3886,7 @@ class MainActivity : Activity() {
                             toast("Copied")
                         }
                         3 -> {
+                            pushUndo()
                             val before = stepFromJson(stepToJson(block))
                             if (block.matrix) {
                                 block.matrix = false
@@ -2901,8 +3924,36 @@ class MainActivity : Activity() {
 
         render = {
             col.removeAllViews()
-            if (doc.blocks.isEmpty())
+            if (openPage) {
+                if (titleField.text.toString() != doc.title)
+                    titleField.setText(doc.title)
+                if (bodyField.text.toString() != doc.body)
+                    bodyField.setText(doc.body)
+                if (showTitle) col.addView(titleField)
+                col.addView(bodyField)
+                if (doc.imageUri.isNotEmpty()) {
+                    val iv = android.widget.ImageView(this).apply {
+                        adjustViewBounds = true
+                        scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                        layoutParams = LinearLayout.LayoutParams(
+                            MATCH, WRAP).apply { topMargin = dp(8) }
+                    }
+                    Thread {
+                        val bmp = try {
+                            contentResolver.openInputStream(
+                                Uri.parse(doc.imageUri))?.use {
+                                android.graphics.BitmapFactory.decodeStream(it)
+                            }
+                        } catch (e: Exception) { null }
+                        if (bmp != null) runOnUiThread {
+                            iv.setImageBitmap(bmp)
+                        }
+                    }.start()
+                    col.addView(iv)
+                }
+            } else if (doc.blocks.isEmpty()) {
                 col.addView(hint("Empty note. Tap + to add a block."))
+            }
             doc.blocks.forEachIndexed { index, block ->
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
@@ -2923,10 +3974,15 @@ class MainActivity : Activity() {
                         block.type = type; save(); render()
                     }
                 })
-                if (block.label.isNotEmpty()) head.addView(TextView(this).apply {
-                    text = block.label; textSize = 13f; setTextColor(textDim)
-                    setPaddingRelative(dp(8), 0, 0, 0)
-                })
+                if (block.label.isNotEmpty()) {
+                    if (hasFraction(block.label))
+                        head.addView(mathLine(block.label, 13f, textDim))
+                    else head.addView(TextView(this).apply {
+                        text = block.label; textSize = 13f
+                        setTextColor(textDim)
+                        setPaddingRelative(dp(8), 0, 0, 0)
+                    })
+                }
                 head.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
                 // Drag handle: drag up/down past a neighbour to swap.
                 var dragStartY = 0f
@@ -2968,7 +4024,10 @@ class MainActivity : Activity() {
                 })
                 card.addView(head)
                 if (block.matrix && block.label == "System") {
-                    card.addView(systemBlockView(block, { save() }) { render() })
+                    card.addView(systemBlockView(block, { save() }, { render() }) { text ->
+                        addBlock(index, NoteStep(type = "step",
+                            label = "Solution", text = text))
+                    })
                 } else if (block.matrix) {
                     card.addView(matrixGrid(block) { save() })
                     val sizeRow = LinearLayout(this).apply {
@@ -3000,6 +4059,17 @@ class MainActivity : Activity() {
                         }
                     })
                     card.addView(sizeRow)
+                } else if (block.label == "Solution") {
+                    val solCol = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    }
+                    for (line in block.text.lines())
+                        solCol.addView(mathLine(line, 15f, textMain))
+                    card.addView(solCol)
+                } else if (block.text.startsWith("det =") &&
+                        hasFraction(block.text)) {
+                    card.addView(mathLine(block.text, 17f, textMain, bold = true))
                 } else {
                     card.addView(EditText(this).apply {
                         setText(block.text)
@@ -3016,7 +4086,7 @@ class MainActivity : Activity() {
                         setPaddingRelative(dp(2), dp(8), dp(2), dp(6))
                         setSingleLine(false)
                         addTextChangedListener(simpleWatcher {
-                            block.text = it; save()
+                            pushTextUndo(); block.text = it; save()
                         })
                     })
                 }
@@ -3049,18 +4119,21 @@ class MainActivity : Activity() {
                         addBlock(index, NoteStep(type = "step", text = text))
                     }
                 })
-                card.addView(android.widget.HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false; addView(insertRow) })
+                card.addView(hScroll(insertRow))
                 card.setOnLongClickListener { blockMenu(index); true }
                 col.addView(card)
             }
             // + under the note: choose a type, adds an empty block.
             val addBtn = TextView(this).apply {
                 text = "＋  " + L.t("Add block")
-                textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+                textSize = 15f
                 gravity = Gravity.CENTER
-                setTextColor(onAccent)
-                background = rounded(accent, dp(14))
+                setTextColor(textDim)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(1), cardStroke)
+                }
                 setPaddingRelative(0, dp(14), 0, dp(14))
                 layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply {
                     topMargin = dp(14)
@@ -3071,10 +4144,54 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            col.addView(addBtn)
+            if (!openPage) col.addView(addBtn)
         }
         render()
         root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        if (openPage) {
+            // Bottom toolbar: writing/blocks/tools only, no drawing.
+            // optional block inserts after. Nothing is forced.
+            val bar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = rounded(card, dp(16))
+                setPaddingRelative(dp(8), dp(6), dp(8), dp(6))
+            }
+            bar.addView(chip("↩ " + L.t("Undo"), false) { doUndo() })
+            bar.addView(chip("＋ " + L.t("Add block"), false) {
+                pickType { type ->
+                    addBlock(doc.blocks.size - 1, NoteStep(type = type))
+                    scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+                }
+            })
+            bar.addView(chip("▦ " + L.t("Matrix"), false) {
+                addBlock(doc.blocks.size - 1, NoteStep(matrix = true,
+                    rows = mutableListOf(mutableListOf("", ""),
+                        mutableListOf("", ""))))
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            })
+            bar.addView(chip("∑ " + L.t("Calculator"), false) {
+                showCalcInsert { text ->
+                    addBlock(doc.blocks.size - 1,
+                        NoteStep(type = "step", text = text))
+                }
+            })
+            bar.addView(chip("x₁ " + L.t("System"), false) {
+                addBlock(doc.blocks.size - 1, systemBlock())
+                scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+            })
+            bar.addView(chip("⇄ " + L.t("Converter"), false) {
+                showConverter { text ->
+                    addBlock(doc.blocks.size - 1,
+                        NoteStep(type = "step", text = text))
+                }
+            })
+            root.addView(hScroll(bar).apply {
+                layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                    topMargin = dp(8)
+                }
+            })
+        }
         return root
     }
 
@@ -3141,7 +4258,28 @@ class MainActivity : Activity() {
                 layoutDirection = View.LAYOUT_DIRECTION_LTR
             }
             row.forEachIndexed { c, value ->
-                line.addView(EditText(this).apply {
+                if (hasFraction(value.trim())) {
+                    line.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                        background = rounded(card, dp(8))
+                        layoutParams = LinearLayout.LayoutParams(dp(56), WRAP)
+                            .apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+                        setPaddingRelative(0, dp(4), 0, dp(4))
+                        addView(mathLine(value.trim(), 15f, textMain))
+                        setOnClickListener {
+                            textDialog("Matrix", "0", value) { raw ->
+                                if (r < step.rows.size &&
+                                        c < step.rows[r].size) {
+                                    step.rows[r][c] = raw.trim(); save()
+                                    // Rebuild editor to show stacked form.
+                                    (parent?.parent?.parent?.parent as? View)
+                                        ?.let { }
+                                }
+                            }
+                        }
+                    })
+                } else line.addView(EditText(this).apply {
                     setText(value)
                     hint = "0"; textSize = 15f; gravity = Gravity.CENTER
                     setTextColor(textMain); setHintTextColor(textDim)
@@ -3343,20 +4481,125 @@ class MainActivity : Activity() {
     // Gaussian elimination to RREF with exact fractions, steps in the
     // sheet's style (R2 = R2 - 2R1), classified unique / infinite
     // (free variables) / no solution. No library.
-    private class SystemResult(val lines: List<String>)
+    private class SystemResult(
+        val lines: List<String>,
+        // (heading or operation, matrix rows or null, isSolution)
+        val parts: List<Triple<String, List<List<Frac>>?, Boolean>> =
+            lines.map { Triple(it, null, false) }
+    )
+
+    /** A real matrix: square brackets, aligned columns, stacked
+     *  fractions, optional separator before the last column. */
+    private inner class MatrixView(
+        private val rows: List<List<Frac>>,
+        private val separator: Boolean = true
+    ) : View(this@MainActivity) {
+        private val paint = Paint().apply {
+            isAntiAlias = true; color = textMain
+            textSize = 16f * resources.displayMetrics.scaledDensity
+        }
+        private val fracPaint = Paint(paint).apply {
+            textSize = paint.textSize * 0.8f
+        }
+        private val linePaint = Paint().apply {
+            isAntiAlias = true; color = textMain
+            strokeWidth = max(1.2f, paint.textSize * 0.06f)
+        }
+        private val dimPaint = Paint(linePaint).apply { color = textDim }
+        private fun cellW(f: Frac): Float =
+            if (f.d == 1L) paint.measureText(f.n.toString())
+            else max(fracPaint.measureText(f.n.toString()),
+                fracPaint.measureText(f.d.toString())) +
+                paint.textSize * 0.4f
+        private val cols = rows.maxOfOrNull { it.size } ?: 0
+        private val colW = (0 until cols).map { c ->
+            rows.maxOfOrNull { if (c < it.size) cellW(it[c]) else 0f } ?: 0f
+        }
+        private val rowH = paint.textSize * 2.1f
+        private val gap = paint.textSize * 0.9f
+        private val bracketW = paint.textSize * 0.55f
+        override fun onMeasure(wSpec: Int, hSpec: Int) {
+            val w = bracketW * 2 + colW.sum() +
+                gap * (cols - 1).coerceAtLeast(0) + paint.textSize * 0.6f
+            val h = rowH * rows.size + paint.textSize * 0.5f
+            setMeasuredDimension(
+                resolveSize(w.toInt() + paddingLeft + paddingRight, wSpec),
+                resolveSize(h.toInt() + paddingTop + paddingBottom, hSpec))
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val top = paddingTop + paint.textSize * 0.25f
+            val bottom = top + rowH * rows.size
+            val left = paddingLeft + paint.textSize * 0.3f
+            val right = left + bracketW * 2 + colW.sum() +
+                gap * (cols - 1).coerceAtLeast(0)
+            // Square brackets.
+            val tick = paint.textSize * 0.38f
+            canvas.drawLine(left, top, left, bottom, linePaint)
+            canvas.drawLine(left, top, left + tick, top, linePaint)
+            canvas.drawLine(left, bottom, left + tick, bottom, linePaint)
+            canvas.drawLine(right, top, right, bottom, linePaint)
+            canvas.drawLine(right - tick, top, right, top, linePaint)
+            canvas.drawLine(right - tick, bottom, right, bottom, linePaint)
+            val fm = paint.fontMetrics
+            val ffm = fracPaint.fontMetrics
+            for ((ri, row) in rows.withIndex()) {
+                val cy = top + rowH * ri + rowH / 2f
+                var x = left + bracketW
+                for ((ci, f) in row.withIndex()) {
+                    val w = colW[ci]
+                    if (f.d == 1L) {
+                        val t = f.n.toString()
+                        canvas.drawText(t, x + (w - paint.measureText(t)) / 2f,
+                            cy - (fm.ascent + fm.descent) / 2f, paint)
+                    } else {
+                        val nw = fracPaint.measureText(f.n.toString())
+                        val dw = fracPaint.measureText(f.d.toString())
+                        val fw = max(nw, dw) + paint.textSize * 0.35f
+                        val fx = x + (w - fw) / 2f
+                        canvas.drawText(f.n.toString(),
+                            fx + (fw - nw) / 2f,
+                            cy - paint.textSize * 0.13f -
+                                (ffm.ascent + ffm.descent) / 2f -
+                                fracPaint.textSize * 0.42f, fracPaint)
+                        canvas.drawLine(fx, cy, fx + fw, cy, linePaint)
+                        canvas.drawText(f.d.toString(),
+                            fx + (fw - dw) / 2f,
+                            cy + paint.textSize * 0.13f -
+                                (ffm.ascent + ffm.descent) / 2f +
+                                fracPaint.textSize * 0.42f, fracPaint)
+                    }
+                    x += w + gap
+                    if (separator && ci == cols - 2 && cols > 1) {
+                        val sx = x - gap / 2f
+                        canvas.drawLine(sx, top + paint.textSize * 0.2f,
+                            sx, bottom - paint.textSize * 0.2f, dimPaint)
+                    }
+                }
+            }
+        }
+    }
 
     private fun solveSystem(
         names: List<String>,
         augIn: List<List<Frac>>
     ): SystemResult {
         val lines = mutableListOf<String>()
+        val parts = mutableListOf<Triple<String, List<List<Frac>>?, Boolean>>()
+        fun addLine(t: String, sol: Boolean = false) {
+            lines.add(t); parts.add(Triple(t, null, sol))
+        }
+        fun addMatrix(heading: String, rs: List<List<Frac>>) {
+            lines.add(heading)
+            rs.forEach { lines.add("[ " + it.joinToString("  ") + " ]") }
+            parts.add(Triple(heading, rs.map { it.toList() }, false))
+        }
         val rows = augIn.map { it.toMutableList() }.toMutableList()
         val m = rows.size
         val n = names.size
         if (m == 0 || n == 0) return SystemResult(listOf(L.t("Empty system")))
         fun fmtRow(r: List<Frac>) = r.joinToString("  ") { it.toString() }
-        lines.add(L.t("Augmented matrix [A|b]:"))
-        rows.forEach { lines.add("[ ${fmtRow(it)} ]") }
+        addMatrix(L.t("Augmented matrix [A|b]:"), rows)
         val pivotColOfRow = mutableListOf<Int>()
         var r = 0
         for (c in 0 until n) {
@@ -3366,12 +4609,12 @@ class MainActivity : Activity() {
             if (piv < 0) continue
             if (piv != r) {
                 val tmp = rows[r]; rows[r] = rows[piv]; rows[piv] = tmp
-                lines.add("R${r + 1} ↔ R${piv + 1}")
+                addLine("R${r + 1} ↔ R${piv + 1}")
             }
             val pv = rows[r][c]
             if (pv != Frac(1)) {
                 for (j in c..n) rows[r][j] = rows[r][j] / pv
-                lines.add("R${r + 1} = R${r + 1} / $pv")
+                addLine("R${r + 1} = " + (Frac(1) / pv).toString() + "R${r + 1}")
             }
             for (i in 0 until m) {
                 if (i == r) continue
@@ -3380,31 +4623,30 @@ class MainActivity : Activity() {
                 for (j in c..n) rows[i][j] = rows[i][j] - factor * rows[r][j]
                 val sign = if (factor.n < 0) "+" else "-"
                 val mag = if (factor.n < 0) -factor else factor
-                lines.add("R${i + 1} = R${i + 1} $sign " +
+                addLine("R${i + 1} = R${i + 1} $sign " +
                     (if (mag == Frac(1)) "" else "$mag") + "R${r + 1}")
             }
             pivotColOfRow.add(c)
             r++
         }
-        lines.add(L.t("Reduced form:"))
-        rows.forEach { lines.add("[ ${fmtRow(it)} ]") }
+        addMatrix(L.t("Reduced form:"), rows)
         // No solution: 0 = nonzero.
         for (row in rows) {
             if ((0 until n).all { row[it].n == 0L } && row[n].n != 0L) {
-                lines.add(L.t("No solution") + " (0 = ${row[n]})")
-                return SystemResult(lines)
+                addLine(L.t("No solution") + " (0 = ${row[n]})", true)
+                return SystemResult(lines, parts)
             }
         }
         val pivotCols = pivotColOfRow.toSet()
         val freeCols = (0 until n).filter { it !in pivotCols }
         if (freeCols.isEmpty()) {
-            lines.add(L.t("Unique solution:"))
+            addLine(L.t("Unique solution:"), true)
             for ((rowIdx, c) in pivotColOfRow.withIndex())
-                lines.add("${names[c]} = ${rows[rowIdx][n]}")
+                addLine("${names[c]} = ${rows[rowIdx][n]}", true)
         } else {
-            lines.add(L.t("Infinite solutions") + " — " +
+            addLine(L.t("Infinite solutions") + " — " +
                 L.t("free variable") + ": " +
-                freeCols.joinToString(", ") { names[it] })
+                freeCols.joinToString(", ") { names[it] }, true)
             for ((rowIdx, c) in pivotColOfRow.withIndex()) {
                 val sb = StringBuilder("${names[c]} = ${rows[rowIdx][n]}")
                 for (f in freeCols) {
@@ -3416,11 +4658,11 @@ class MainActivity : Activity() {
                     if (mag != Frac(1)) sb.append(mag)
                     sb.append(names[f])
                 }
-                lines.add(sb.toString())
+                addLine(sb.toString(), true)
             }
-            for (f in freeCols) lines.add("${names[f]} = " + L.t("free"))
+            for (f in freeCols) addLine("${names[f]} = " + L.t("free"), true)
         }
-        return SystemResult(lines)
+        return SystemResult(lines, parts)
     }
 
     /** Parse lines like "2x1 + 3x2 = 7" / "x - y = 1" into names + [A|b]. */
@@ -3486,7 +4728,8 @@ class MainActivity : Activity() {
 
     /** Editor body for a system block: names, [A|b] grid, text input, solve. */
     private fun systemBlockView(
-        block: NoteStep, save: () -> Unit, render: () -> Unit
+        block: NoteStep, save: () -> Unit, render: () -> Unit,
+        onSaveSteps: ((String) -> Unit)? = null
     ): View {
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3538,13 +4781,47 @@ class MainActivity : Activity() {
                 save(); render()
             }
         })
-        wrap.addView(android.widget.HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false; addView(sizeRow) })
-        val out = TextView(this).apply {
-            textSize = 14f; setTextColor(textMain)
-            typeface = Typeface.MONOSPACE
+        wrap.addView(hScroll(sizeRow))
+        val out = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPaddingRelative(0, dp(8), 0, dp(4))
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        var lastResult: SystemResult? = null
+        fun setOut(result: SystemResult) {
+            lastResult = result
+            out.removeAllViews()
+            for ((label, matrix, sol) in result.parts) {
+                if (matrix != null) {
+                    out.addView(TextView(this).apply {
+                        text = label; textSize = 14f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(textDim)
+                        setPaddingRelative(0, dp(8), 0, dp(2))
+                    })
+                    out.addView(MatrixView(matrix))
+                } else {
+                    out.addView(mathLine(label, if (sol) 17f else 15f,
+                        if (sol) textMain else textDim, bold = sol))
+                }
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPaddingRelative(0, dp(8), 0, 0)
+            }
+            row.addView(chip("⧉ " + L.t("Copy solution"), false) {
+                val cm = getSystemService(
+                    android.content.Context.CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText(
+                    "Orbit", result.lines.joinToString("\n")))
+                toast("Copied")
+            })
+            if (onSaveSteps != null)
+                row.addView(chip("＋ " + L.t("Save steps as block"), false) {
+                    onSaveSteps.invoke(result.lines.joinToString("\n"))
+                })
+            out.addView(row)
         }
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3554,12 +4831,11 @@ class MainActivity : Activity() {
                 row.map { Frac.parse(it.ifBlank { "0" }) }
             }
             if (aug.any { row -> row.any { it == null } }) {
-                out.text = L.t("Numbers only, fractions like 3/4 are fine.")
+                setOut(SystemResult(listOf(L.t("Numbers only, fractions are fine."))))
             } else {
                 val ns = names.take((block.rows.firstOrNull()?.size ?: 1) - 1)
-                out.text = solveSystem(ns,
-                    aug.map { row -> row.map { it!! } }).lines
-                    .joinToString("\n")
+                setOut(solveSystem(ns,
+                    aug.map { row -> row.map { it!! } }))
             }
         })
         btnRow.addView(chip("⌨ " + L.t("Type equations"), false) {
@@ -3602,44 +4878,127 @@ class MainActivity : Activity() {
     // ---------- Calculator tool ----------
     private var calcMemory = 0.0
     private fun showCalculatorTool() {
-        val col = column().apply { setPaddingRelative(dp(20), dp(24), dp(20), dp(16)) }
-        col.addView(backTitle("Calculator") { showTab(1) })
+        // Scale to the screen, do not scroll to reach 0: the keypad
+        // rows share whatever height remains after the display and
+        // history. Short screens first shrink history, then spacing
+        // and text; scrolling is only a last resort on tiny heights.
+        val heightDp = (resources.displayMetrics.heightPixels /
+            resources.displayMetrics.density).toInt()
+        // Buttons never go below ~44dp (50dp rows incl. margins).
+        // Space comes from history first, then spacing/text; scroll
+        // only when even that cannot fit the minimum keypad.
+        val tiny = heightDp < 700
+        val compact = heightDp < 880
+        val histLines = when {
+            heightDp >= 880 -> 3
+            heightDp >= 820 -> 2
+            heightDp >= 760 -> 1
+            else -> 0
+        }
+        val col = column().apply {
+            setPaddingRelative(dp(16), dp(if (compact) 8 else 16),
+                dp(16), dp(if (compact) 8 else 16))
+        }
+        col.addView(backTitle("Calculator") { showTab(1) }.apply {
+            if (compact) setPaddingRelative(0, 0, 0, dp(4))
+        })
         var expr = ""
         var justEvaluated = false
         var deg = prefs.getBoolean("calc_deg", true)
         var inv = false
         val exprView = TextView(this).apply {
-            textSize = 18f; setTextColor(textDim); gravity = Gravity.END
-            minHeight = dp(28)
+            textSize = if (compact) 16f else 18f
+            setTextColor(textDim); gravity = Gravity.END
+            minHeight = dp(if (compact) 0 else 28)
         }
         val resultView = TextView(this).apply {
-            text = "0"; textSize = 44f; typeface = Typeface.DEFAULT_BOLD
+            text = "0"
+            textSize = when {
+                heightDp >= 880 -> 36f
+                heightDp >= 760 -> 32f
+                else -> 28f
+            }
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(textMain); gravity = Gravity.END
             maxLines = 1; ellipsize = TextUtils.TruncateAt.START
-            setPaddingRelative(0, dp(4), 0, dp(14))
+            setPaddingRelative(0, dp(2), 0, dp(6))
         }
         val memView = TextView(this).apply {
             textSize = 13f; setTextColor(textDim)
+            visibility = View.GONE
         }
-        val histView = TextView(this).apply {
-            textSize = 13f; setTextColor(textDim)
+        val histView = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPaddingRelative(0, dp(if (compact) 4 else 10), 0, 0)
+        }
+        val fracView = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        fun showHistory() {
+            histView.removeAllViews()
             val h = prefs.getString("calc_history", "") ?: ""
-            text = if (h.isEmpty()) "" else L.t("History") + "\n" + h
-            setPaddingRelative(0, dp(10), 0, 0)
+            if (h.isEmpty() || histLines == 0) return
+            histView.addView(TextView(this).apply {
+                text = L.t("History"); textSize = 13f; setTextColor(textDim)
+            })
+            for (line in h.lines().filter { it.isNotEmpty() }.take(histLines)) {
+                // a÷b in history renders as a stacked fraction.
+                val clean = line.replace(
+                    Regex("""(\d+\.\d*?)0+(?=\s|$)"""), "$1")
+                    .replace(Regex("""(\d+)\.(?=\s|$)"""), "$1")
+                val math = clean.replace(
+                    Regex("""(-?\d+(?:\.\d+)?)÷(-?\d+(?:\.\d+)?)""")) {
+                    val a = Frac.parse(it.groupValues[1])
+                    val b = Frac.parse(it.groupValues[2])
+                    if (a != null && b != null && !b.isZero())
+                        (a / b).toString() else it.value
+                }
+                histView.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.END
+                    addView(mathLine(math, 14f, textDim))
+                })
+            }
+        }
+        fun showFrac(v: Double) {
+            fracView.removeAllViews()
+            if (v.isNaN() || v.isInfinite() ||
+                v == Math.floor(v)) return
+            // Exact stacked fraction when the result is a simple rational.
+            var best: Frac? = null
+            for (d in 2..200) {
+                val n = Math.round(v * d)
+                if (kotlin.math.abs(v - n.toDouble() / d) < 1e-9) {
+                    best = Frac(n, d.toLong()); break
+                }
+            }
+            best?.let {
+                fracView.addView(mathLine("= $it", 20f, accent, bold = true))
+            }
         }
         fun fmt(v: Double): String = when {
             v.isNaN() || v.isInfinite() -> L.t("Error")
             v == Math.floor(v) && kotlin.math.abs(v) < 1e15 -> v.toLong().toString()
-            else -> String.format(java.util.Locale.US, "%.10g", v).trimEnd('0').trimEnd('.')
+            else -> {
+                val raw = if (kotlin.math.abs(v) < 1e7)
+                    String.format(java.util.Locale.US, "%.6f", v)
+                else String.format(java.util.Locale.US, "%.6g", v)
+                if (raw.contains('.') && !raw.contains('e') && !raw.contains('E'))
+                    raw.trimEnd('0').trimEnd('.') else raw
+            }
         }
         fun refresh() {
             exprView.text = expr
+            exprView.visibility =
+                if (expr.isEmpty() && compact) View.GONE else View.VISIBLE
             memView.text = if (calcMemory != 0.0) "M = ${fmt(calcMemory)}" else ""
+            memView.visibility = if (calcMemory != 0.0) View.VISIBLE else View.GONE
         }
         fun evaluate(): Double? {
             val v = ExprParser(expr, deg).parse()
             if (v == null) { resultView.text = L.t("Error"); return null }
-            resultView.text = fmt(v)
+            resultView.text = fmt(v); showFrac(v)
             return v
         }
         fun press(key: String) {
@@ -3652,9 +5011,9 @@ class MainActivity : Activity() {
                         val line = "$before = ${fmt(it)}"
                         val old = (prefs.getString("calc_history", "") ?: "")
                             .lines().filter { l -> l.isNotEmpty() }
-                        val hist = (listOf(line) + old).take(8).joinToString("\n")
+                        val hist = (listOf(line) + old).take(4).joinToString("\n")
                         prefs.edit().putString("calc_history", hist).apply()
-                        histView.text = L.t("History") + "\n" + hist
+                        showHistory()
                         expr = fmt(it); justEvaluated = true
                     }
                 }
@@ -3691,7 +5050,9 @@ class MainActivity : Activity() {
             }
             refresh()
             if (key != "=" && expr.isNotEmpty())
-                ExprParser(expr, deg).parse()?.let { resultView.text = fmt(it) }
+                ExprParser(expr, deg).parse()?.let {
+                    resultView.text = fmt(it); showFrac(it)
+                }
         }
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3724,30 +5085,37 @@ class MainActivity : Activity() {
             listOf("0", "00")
         )
         col.addView(memView); col.addView(exprView); col.addView(resultView)
-        col.addView(histView)
+        col.addView(fracView); col.addView(histView)
+        showHistory()
         col.addView(modeRow)
         for (rowKeys in sciKeys) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (key in rowKeys) {
                 row.addView(TextView(this).apply {
-                    text = key; textSize = 15f; gravity = Gravity.CENTER
+                    text = key
+                    textSize = if (compact) 14f else 15f
+                    gravity = Gravity.CENTER
                     setTextColor(accent)
                     background = rounded(card, dp(14))
-                    setPaddingRelative(0, dp(11), 0, dp(11))
-                    layoutParams = LinearLayout.LayoutParams(0, WRAP, 1f).apply {
-                        setMargins(dp(4), dp(4), dp(4), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(0,
+                        if (tiny) dp(50) else MATCH, 1f).apply {
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
                     }
                     setOnClickListener { press(key) }
                 })
             }
-            col.addView(row)
+            row.minimumHeight = dp(50)
+            col.addView(row, LinearLayout.LayoutParams(MATCH,
+                if (tiny) WRAP else 0, 0.72f))
         }
         for (rowKeys in keys) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (key in rowKeys) {
                 val isOp = key in listOf("÷", "×", "−", "+", "=", "%", "C", "⌫")
                 row.addView(TextView(this).apply {
-                    text = key; textSize = 20f; gravity = Gravity.CENTER
+                    text = key
+                    textSize = if (compact) 18f else 20f
+                    gravity = Gravity.CENTER
                     typeface = if (isOp) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                     setTextColor(when {
                         key == "=" -> onAccent
@@ -3755,34 +5123,46 @@ class MainActivity : Activity() {
                         else -> textMain
                     })
                     background = rounded(if (key == "=") accent else card, dp(16))
-                    setPaddingRelative(0, dp(16), 0, dp(16))
-                    layoutParams = LinearLayout.LayoutParams(0, WRAP,
+                    layoutParams = LinearLayout.LayoutParams(0,
+                        if (tiny) dp(50) else MATCH,
                         if (key == "0") 3f else 1f).apply {
-                        setMargins(dp(4), dp(4), dp(4), dp(4))
+                        setMargins(dp(3), dp(3), dp(3), dp(3))
                     }
                     setOnClickListener { press(key) }
                 })
             }
-            col.addView(row)
+            row.minimumHeight = dp(50)
+            col.addView(row, LinearLayout.LayoutParams(MATCH,
+                if (tiny) WRAP else 0, 1f))
         }
-        col.addView(cardView("Matrix calculator",
-            "Determinant, inverse, transpose and more", "▦") {
+        val toolRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPaddingRelative(0, dp(if (compact) 4 else 10), 0, 0)
+        }
+        toolRow.addView(chip("▦ " + L.t("Matrix calculator"), false) {
             showMatrixCalculatorTool()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         })
-        col.addView(cardView("System of equations",
-            "Solve unknowns x1, x2, x3 with exact fractions", "x₁") {
+        toolRow.addView(chip("x₁ " + L.t("System of equations"), false) {
             showSystemTool()
-        }.apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(10)
         })
+        // Short screens: Matrix/System stay reachable from Home/
+        // Tools; hiding this row is what lets 0/00 fit at 44dp+.
+        if (heightDp >= 760) col.addView(hScroll(toolRow))
         refresh()
-        showOverlay(scroll(col)) { showTab(1) }
+        if (tiny) {
+            // Last resort only: below ~700dp the 44dp minimum key
+            // height no longer fits, so allow scrolling, starting
+            // at the top with the first rows visible.
+            val scroller = scroll(col)
+            showOverlay(scroller) { showTab(1) }
+            scroller.post { scroller.scrollTo(0, 0) }
+        } else {
+            showOverlay(col) { showTab(1) }
+        }
     }
 
-    private fun showSystemTool() {
-        val doc = NoteDoc(blocks = mutableListOf(systemBlock()))
+    private fun showSystemTool(prefill: NoteStep? = null) {
+        val doc = NoteDoc(blocks = mutableListOf(prefill ?: systemBlock()))
         val col = column().apply { setPaddingRelative(dp(20), dp(24), dp(20), dp(16)) }
         col.addView(backTitle("System of equations") { showCalculatorTool() })
         col.addView(hint("Grid is [A|b]: coefficients, last column b. " +
@@ -4169,6 +5549,8 @@ class MainActivity : Activity() {
         var onPanSettled: (() -> Unit)? = null
         var onEdgeClose: (() -> Unit)? = null
         var onTap: (() -> Unit)? = null
+        var onTextTap: ((Float, Float) -> Unit)? = null
+        var fitWidth = false
         private var regionBmp: Bitmap? = null
         private var regionNorm: RectF? = null
         fun currentZoom() = zoom
@@ -4228,6 +5610,7 @@ class MainActivity : Activity() {
         private val pad get() = if (fullscreen) 0f else dp(10).toFloat()
         private fun pagePxW(): Float {
             val byWidth = max(1f, width - 2f * pad)
+            if (fitWidth) return byWidth
             val byHeight = max(1f, height - 2f * pad) * pageW / pageH
             return min(byWidth, byHeight)
         }
@@ -4287,6 +5670,7 @@ class MainActivity : Activity() {
             val strokes = highlights[pdfPage]?.toMutableList() ?: mutableListOf()
             currentStroke?.let { strokes.add(it) }
             drawStrokes(canvas, strokes, w, h)
+            pdfTexts[pdfPage]?.let { drawPdfTexts(canvas, it, w, h) }
             canvas.restore()
         }
 
@@ -4295,27 +5679,69 @@ class MainActivity : Activity() {
             ((y - originY()) / (pagePxH() * zoom))
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
+            val annotating = annotationMode != "none"
             parent?.requestDisallowInterceptTouchEvent(
-                highlightMode || zoom > 1.05f || pagePxH() * zoom > height)
-            if (!highlightMode) {
+                annotating || zoom > 1.05f || pagePxH() * zoom > height)
+            if (!annotating) {
                 scaler.onTouchEvent(event)
                 gestures.onTouchEvent(event)
+            }
+            fun eraseAt(nx: Float, ny: Float) {
+                var changed = false
+                highlights[pdfPage]?.removeAll { stroke ->
+                    val pts = if (stroke.isNotEmpty() && stroke[0] < 0f)
+                        stroke.drop(1) else stroke
+                    var hit = false; var i = 0
+                    while (i + 1 < pts.size) {
+                        val dx = pts[i] - nx; val dy = pts[i + 1] - ny
+                        if (dx * dx + dy * dy < 0.0012f) hit = true
+                        i += 2
+                    }
+                    if (hit) changed = true
+                    hit
+                }
+                pdfTexts[pdfPage]?.removeAll { (x, y, _) ->
+                    val dx = x - nx; val dy = y - ny
+                    val hit = dx * dx + dy * dy < 0.002f
+                    if (hit) changed = true
+                    hit
+                }
+                if (changed) {
+                    saveHighlights(); savePdfTexts(); invalidate()
+                }
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastX = event.x; lastY = event.y
                     downX = event.x; downY = event.y
-                    if (highlightMode) {
-                        val (nx, ny) = toNormalized(event.x, event.y)
-                        currentStroke = mutableListOf(nx, ny)
+                    val (nx, ny) = toNormalized(event.x, event.y)
+                    when (annotationMode) {
+                        "highlight" ->
+                            currentStroke = mutableListOf(-1f, nx, ny)
+                        "pen" -> currentStroke = mutableListOf(-2f, nx, ny)
+                        "marker" -> currentStroke = mutableListOf(-3f, nx, ny)
+                        "selection" ->
+                            currentStroke = mutableListOf(-4f, nx, ny, nx, ny)
+                        "eraser" -> eraseAt(nx, ny)
+                        "text" -> onTextTap?.invoke(nx, ny)
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (highlightMode) {
                         val (nx, ny) = toNormalized(event.x, event.y)
-                        currentStroke?.add(nx); currentStroke?.add(ny)
+                        if (annotationMode == "selection") {
+                            currentStroke?.let {
+                                if (it.size >= 5) { it[3] = nx; it[4] = ny }
+                            }
+                        } else {
+                            currentStroke?.add(nx); currentStroke?.add(ny)
+                        }
                         invalidate()
-                    } else if (event.pointerCount == 1 && !scaler.isInProgress) {
+                    } else if (annotationMode == "eraser") {
+                        val (nx, ny) = toNormalized(event.x, event.y)
+                        eraseAt(nx, ny)
+                    } else if (annotationMode == "none" &&
+                            event.pointerCount == 1 && !scaler.isInProgress) {
                         panX += event.x - lastX; panY += event.y - lastY
                         lastX = event.x; lastY = event.y
                         clampPan(); invalidate()
@@ -4324,18 +5750,24 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (highlightMode) {
                         currentStroke?.let { stroke ->
-                            if (stroke.size >= 4) {
-                                highlights.getOrPut(pdfPage) { mutableListOf() }.add(stroke)
+                            if (stroke.size >= 5) {
+                                highlights.getOrPut(pdfPage) { mutableListOf() }
+                                    .add(stroke)
                                 saveHighlights()
                             }
                         }
                         currentStroke = null
                         invalidate()
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP && zoom > 1.05f) {
+                    } else if (annotationMode == "none" &&
+                            event.actionMasked == MotionEvent.ACTION_UP &&
+                            zoom > 1.05f) {
                         onPanSettled?.invoke()
-                    } else if (event.actionMasked == MotionEvent.ACTION_UP && zoom <= 1.05f) {
+                    } else if (annotationMode == "none" &&
+                            event.actionMasked == MotionEvent.ACTION_UP &&
+                            zoom <= 1.05f) {
                         val dx = event.x - downX; val dy = event.y - downY
-                        val fromStartEdge = if (L.ar) downX > width - dp(28) else downX < dp(28)
+                        val fromStartEdge =
+                            if (L.ar) downX > width - dp(28) else downX < dp(28)
                         val inward = if (L.ar) dx < -dp(70) else dx > dp(70)
                         when {
                             fromStartEdge && inward &&
@@ -4344,7 +5776,8 @@ class MainActivity : Activity() {
                             kotlin.math.abs(dx) > dp(70) &&
                                 kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f ->
                                 onSwipePage?.invoke(if (dx < 0) 1 else -1)
-                            kotlin.math.abs(dx) < dp(12) && kotlin.math.abs(dy) < dp(12) ->
+                            kotlin.math.abs(dx) < dp(12) &&
+                                kotlin.math.abs(dy) < dp(12) ->
                                 onTap?.invoke()
                         }
                     }
@@ -4388,10 +5821,8 @@ class MainActivity : Activity() {
                 selectedAllGroupId = g.id; showTab(3)
             })
         }
-        col.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            setPaddingRelative(0, dp(14), 0, 0)
-            addView(chipRow)
+        col.addView(hScroll(chipRow).apply {
+            setPaddingRelative(0, dp(14), dp(16), dp(6))
         })
         col.addView(hint("Tap to open. Long-press to pin or add to a group."))
         val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -4448,8 +5879,9 @@ class MainActivity : Activity() {
             REQ_TREE -> {
                 val uri = data.data ?: return
                 try {
-                    contentResolver.takePersistableUriPermission(
-                        uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    contentResolver.takePersistableUriPermission(uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 } catch (e: Exception) {}
                 val folderName = DocumentsContract.getTreeDocumentId(uri)
                     .substringAfterLast(':').substringAfterLast('/')
@@ -4527,7 +5959,47 @@ class MainActivity : Activity() {
 
     private fun scroll(child: View) = ScrollView(this).apply {
         setBackgroundColor(bg)
+        isFillViewport = false
+        clipToPadding = false
         addView(child)
+    }
+
+    /** Horizontal row that visibly scrolls. A clear chevron pill sits
+     *  at the trailing edge (instead of relying on a cut-off button)
+     *  and disappears once the row is scrolled to its end. */
+    private fun hScroll(child: View): View {
+        val scroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            setHorizontalFadingEdgeEnabled(true)
+            setFadingEdgeLength(dp(28))
+            clipToPadding = false
+            setPaddingRelative(0, 0, dp(16), dp(6))
+            addView(child, LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+        val chevron = TextView(this).apply {
+            text = if (L.ar) "‹" else "›"
+            textSize = 20f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textMain); gravity = Gravity.CENTER
+            background = rounded(card, dp(14))
+            setPaddingRelative(dp(9), dp(3), dp(9), dp(5))
+            contentDescription = L.t("Scroll for more")
+            isClickable = false; isFocusable = false
+        }
+        fun refreshChevron() {
+            chevron.visibility =
+                if (scroller.canScrollHorizontally(if (L.ar) -1 else 1))
+                    View.VISIBLE else View.GONE
+        }
+        scroller.setOnScrollChangeListener { _, _, _, _, _ -> refreshChevron() }
+        scroller.post { refreshChevron() }
+        return FrameLayout(this).apply {
+            addView(scroller, FrameLayout.LayoutParams(MATCH, WRAP))
+            addView(chevron, FrameLayout.LayoutParams(WRAP, WRAP).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                marginEnd = dp(2)
+            })
+        }
     }
 
     private fun title(text: String) = TextView(this).apply {
@@ -4618,6 +6090,7 @@ class MainActivity : Activity() {
         textSize = 13f
         gravity = Gravity.CENTER
         minHeight = dp(32)
+        maxLines = 1
         setTextColor(if (selected) accent else textDim)
         typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
         background = GradientDrawable().apply {

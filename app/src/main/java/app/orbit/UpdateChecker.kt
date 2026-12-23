@@ -42,9 +42,23 @@ object UpdateChecker {
         check(activity, silent = true)
     }
 
-    fun checkNow(activity: Activity) = check(activity, silent = false)
+    fun checkNow(activity: Activity, onResult: ((String) -> Unit)? = null) =
+        check(activity, silent = false, onResult = onResult)
 
-    private fun check(activity: Activity, silent: Boolean) {
+    /** Last manual-check result, shown inline in the Tools row so it
+     *  stays visible instead of flying away as a toast. */
+    fun lastResult(activity: Activity): String? =
+        activity.getSharedPreferences("orbit", Context.MODE_PRIVATE)
+            .getString("update_last_result", null)
+
+    private fun report(activity: Activity, onResult: ((String) -> Unit)?, text: String) {
+        activity.getSharedPreferences("orbit", Context.MODE_PRIVATE).edit()
+            .putString("update_last_result", text).apply()
+        onResult?.invoke(text)
+    }
+
+    private fun check(activity: Activity, silent: Boolean,
+                      onResult: ((String) -> Unit)? = null) {
         Thread {
             val result = runCatching {
                 val conn = URL(RELEASES_API).openConnection() as HttpURLConnection
@@ -68,13 +82,24 @@ object UpdateChecker {
                 if (activity.isFinishing) return@runOnUiThread
                 result.onSuccess { (tag, apkUrl) ->
                     when {
-                        apkUrl == null ->
-                            if (!silent) toast(activity, L.t("No APK in the latest release"))
-                        isNewer(tag, currentVersion(activity)) -> download(activity, tag, apkUrl)
-                        else -> if (!silent) toast(activity, L.t("Orbit is up to date"))
+                        apkUrl == null -> if (!silent) {
+                            report(activity, onResult, L.t("No APK in the latest release"))
+                            toast(activity, L.t("No APK in the latest release"))
+                        }
+                        isNewer(tag, currentVersion(activity)) -> {
+                            if (!silent) report(activity, onResult, "v$tag " + L.t("available"))
+                            download(activity, tag, apkUrl)
+                        }
+                        else -> if (!silent) {
+                            report(activity, onResult, L.t("Up to date"))
+                            toast(activity, L.t("Orbit is up to date"))
+                        }
                     }
                 }.onFailure {
-                    if (!silent) toast(activity, L.t("Update check failed"))
+                    if (!silent) {
+                        report(activity, onResult, L.t("Update check failed"))
+                        toast(activity, L.t("Update check failed"))
+                    }
                 }
             }
         }.start()
