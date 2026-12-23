@@ -69,7 +69,7 @@ object UpdateChecker {
                     when {
                         apkUrl == null ->
                             if (!silent) toast(activity, "No APK in the latest release")
-                        isNewer(tag, BuildConfigVersion.NAME) -> download(activity, tag, apkUrl)
+                        isNewer(tag, currentVersion(activity)) -> download(activity, tag, apkUrl)
                         else -> if (!silent) toast(activity, "Orbit is up to date")
                     }
                 }.onFailure {
@@ -111,7 +111,7 @@ object UpdateChecker {
         val request = DownloadManager.Request(Uri.parse(apkUrl))
             .setTitle("Orbit $version update")
             .setMimeType("application/vnd.android.package-archive")
-            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Orbit-update.apk")
+            .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Orbit-$version.apk")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         val id = dm.enqueue(request)
         prefs.edit()
@@ -190,11 +190,12 @@ object UpdateChecker {
         return false
     }
 
+    /** Installed version from the package manager — single source of truth,
+     *  so version bumps can never desync from a hand-written constant. */
+    fun currentVersion(activity: Activity): String = try {
+        activity.packageManager.getPackageInfo(activity.packageName, 0).versionName ?: "0"
+    } catch (e: Exception) { "0" }
+
     private fun toast(activity: Activity, text: String) =
         Toast.makeText(activity, text, Toast.LENGTH_SHORT).show()
-}
-
-/** Kept in sync with versionName in app/build.gradle.kts. */
-object BuildConfigVersion {
-    const val NAME = "0.2.1"
 }

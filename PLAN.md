@@ -50,6 +50,37 @@ Not separately installed apps — tools inside the same app: each tool's code is
 ## Prototype
 An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the four screens and the four tools (scheduled tool, expenses, PDF, trim/compress) as interactive pages with trial data that resets, in the same look as the conceptual image.
 
+## v0.3.4 dialog language (2026-12-23)
+
+- Dialogs and date/time pickers use the dark card language: surface, hairline border, white text.
+- Schedule dialog: filled rounded title field, small Date/Time labels above the buttons, monochrome icons throughout (including PDF Images).
+
+## v0.3.3 hero polish (2026-12-23)
+
+- Hero card: stronger hairline, top-down gradient with a 4% lift at the top, separated from the background without gloss.
+- Countdown appears once, in the orbit ring; the text line keeps date and time only. Arc dot is a filled white 4dp circle.
+- Add/edit schedule dialog: title first (single line, keyboard on it), date and time as side-by-side buttons, category chips ending in "+ New", Save disabled until the title is non-empty, default time is the next quarter hour; edit mode adds a red Delete button and a priority row when the category is not starred. Schedule chips get a small info icon for the long-press hint.
+- PDF visible-region render uses one uniform scale, centered, so it cannot stretch.
+- Scrollable screens keep bottom padding so the last item can rise fully above the navigation bar plus 16dp.
+
+## v0.3.2 monochrome pass (2026-12-23)
+
+- Category colors are monochrome shades derived from the user's accent (white/silver default); the fixed colored palette is gone, so nothing is green unless the user picks it in Appearance.
+- Orbit ring larger (88dp) with big number + single-word unit; dot sits on the arc. Hero category label is star-only; open-subject button is accent-filled.
+- Tool icons monochrome glyphs; All-apps header no longer reserves empty space; app rows have no chevron (they launch external apps). Scrollable screens keep bottom padding beyond the nav height.
+
+## v0.3.1 schedule polish (2026-12-23)
+
+- Bottom navigation hidden while an overlay screen (schedule, files, viewers) is open, so no tab looks selected there.
+- Schedule empty state: accent-hairline card, one line, centered accent "Add schedule" button; the add-item card only appears when items exist.
+- "+ Category" chip is outline-only, lighter than real categories; the long-press hint shows on first visit only.
+
+## v0.3.0 UI overhaul (2026-12-23)
+- File cards show real thumbnails (PDF first page ~200px, image, video frame; loaded off-thread, memory + disk cache in filesDir keyed by URI + modified + size) with colored type badges and a centered type icon for office files/folders; hairline border around thumbnails.
+- PDF viewer rebuilt: page fitted inside the viewer frame (width and height) and centered, cannot drift out of frame; preview rendered at 2x screen width, then only the visible region re-rendered at screen resolution after zoom/pan settles (150ms debounce, capped bitmaps, constant memory); pinch about the fingers, double-tap zoom, pan clamped, swipe to turn pages, page pill, one 56dp monochrome toolbar (Mark / Undo / New / Delete / Images / Merge / More), hint shown once. Highlights stay as in-app annotations and are burned in only on export; the original file is untouched. All PdfRenderer use is serialized under one lock (renderer is not thread-safe).
+- Home/schedule look closer to the prototype: nearest-thing hero card with category-tinted gradient and hairline, category chip, tabular countdown + absolute time updating in place once a minute, and an orbit ring (Canvas, 3dp) whose arc/dot track elapsed time with number + word in the center. The starred category's nearest item always takes the card. An "Open subject files" button inside the card opens the linked study subject (link set in the schedule editor), or the schedule list when unlinked. Empty state has an accent hairline and an Add schedule button. Timeline schedule cards with date blocks, gradient surfaces, icon chips, section hierarchy, icon+label bottom nav, bottom padding clearing the nav. All tints derive from the user's chosen background/accent; default stays white/silver on true black (tokens: surface #0B0B0C, hairline #1F1F22, text #F2F2F3/#9A9AA0, radius 18/12, no shadows).
+- Robustness fixes: update checker reads the installed version from PackageManager (no hand-written version constant) and downloads to a version-named file; persistable URI permission also taken for picked PDFs/images; highlights keyed by document id; onDestroy cleanup and tab restore after process death.
+
 ## Still open
 - The "wow" element.
 - Whether there are other small programs to include from the start.
