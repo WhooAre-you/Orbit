@@ -10,3 +10,6 @@ keystore.properties
 captures/
 .externalNativeBuild/
 .cxx/
+
+# Generated concept art, not part of the app
+assets/

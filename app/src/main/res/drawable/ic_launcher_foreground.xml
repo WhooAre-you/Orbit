@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vector recreation of the Orbit icon concept: white planet with a
+     tilted orbit ring and a small satellite dot on true black. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Planet -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M52,34a22,22 0 1,0 0.001,0z" />
+    <!-- Planet highlight -->
+    <path
+        android:fillColor="#CBD5E1"
+        android:pathData="M43,43a10,10 0 1,0 0.001,0z" />
+    <!-- Tilted orbit ring -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-32">
+        <path
+            android:strokeColor="#C0C6CE"
+            android:strokeWidth="3"
+            android:fillColor="#00000000"
+            android:pathData="M18,54a36,13 0 1,0 72,0a36,13 0 1,0 -72,0" />
+        <!-- Satellite dot on the ring -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M86,46a4,4 0 1,0 0.001,0z" />
+    </group>
+</vector>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Single source for the accent color: change here, applies everywhere. -->
+    <color name="accent">#F8FAFC</color>
+    <color name="accent_deep">#C0C6CE</color>
+    <color name="accent_soft">#E2E8F0</color>
+</resources>
