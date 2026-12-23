@@ -9,7 +9,7 @@ A personal phone app that brings the apps and tools used every day into one plac
 - A mid-range Android phone with limited free storage.
 - First-version size cap: under 10 MB, target 3–6 MB.
 - Light on battery and RAM: no background service, no periodic updates, icons only as shown.
-- True-black dark theme (AMOLED), short animations at 90 Hz.
+- True-black dark theme (AMOLED) with white/silver monochrome accents, short animations at 90 Hz. Accent color is defined once in `res/values/colors.xml`; the launcher icon is a vector adaptive icon (white planet, silver tilted ring, white dot).
 
 ## Decisions made
 - Look and tools first; the AI box later.
@@ -53,6 +53,11 @@ An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the f
 - The "wow" element.
 - Whether there are other small programs to include from the start.
 - Group-chat context: whether each participant sees the others' messages or only the user's question.
+
+## Updates, signing, CI
+- In-app update check against GitHub Releases: on app open at most once a day (no background service), plus a manual check in Tools. Always asks before downloading/installing. Android requires a full APK install outside Play (delta updates are Play-only); the APK is small, so the full download is a few MB. Content/config can update remotely without an APK later. The checker uses the public API with no token, so release assets must be publicly downloadable.
+- One fixed release signing key for every build, including trial APKs, so updates install over previous versions. Keystore/passwords stay outside the repo; CI reads them from repository secrets and fails clearly if they are absent rather than signing with a different key.
+- GitHub Actions builds on push/tag/manual: unsigned compile check, signed APK artifact, and a GitHub Release with the APK attached on version tags.
 
 ## Repo and documentation
 - Code lives on GitHub in the Orbit repo, pushed as work progresses.

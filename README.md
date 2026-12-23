@@ -10,7 +10,7 @@ A personal Android app that brings daily apps and custom tools together in one p
 - **Target device:** a mid-range Android phone with limited free storage — lightness is a hard requirement, not a luxury.
 - **Size target:** first version under 10 MB, aiming for 3–6 MB. No bundled FFmpeg (tens of MB); trim/compress uses Android's built-in media APIs.
 - **Performance target:** no background service, no periodic updates, app icons loaded only as shown and cached small, heavy tools loaded on demand and closed after use. Idle battery use close to zero.
-- **Look:** true black (AMOLED screen, pixels off, saves battery) with purple, short smooth animations.
+- **Look:** true black (AMOLED screen, pixels off, saves battery) with white/silver monochrome accents, short smooth animations. The launcher icon is a vector adaptive icon (white planet, silver tilted orbit ring, white satellite dot on true black), and the accent color lives in one place: `res/values/colors.xml`.
 
 ## Screens
 
@@ -38,6 +38,28 @@ Custom small programs live as tools inside Orbit instead of separately installed
 - **Other models:** the option to add an API key for one or more models (such as Gemini), stored encrypted on the phone.
 - **Other assistants:** connecting other assistants, if they have an API or a way to link.
 - **Chats:** a separate chat per participant, or one group chat containing them all, with @mentions or "everyone replies".
+
+## Status
+
+v0.1.0 shell is built: the four screens, app shortcuts with pinning, live app search, study list, placeholder tools, and the update checker. Plain Android Views + Kotlin stdlib only (no AndroidX/Compose), minSdk 29, APK under 1 MB.
+
+## Updates
+
+Orbit checks GitHub Releases for a newer version on app open (at most once a day, no background service) and from Tools > Check for updates. Android has no delta updates outside Google Play, so an update is a full APK download and install — the APK is small, so that is only a few MB. It always asks before downloading, and the installer only accepts packages signed with the same key as the installed app. Note: the checker uses the public GitHub API with no token, so release assets must be publicly downloadable for it to work.
+
+## Signing and CI
+
+Every build, including trial APKs, is signed with one fixed release key so updates install over previous versions without uninstalling. The keystore and passwords live outside this repo and are provided to CI as repository secrets (`ORBIT_KEYSTORE_BASE64`, `ORBIT_KEYSTORE_PASSWORD`, `ORBIT_KEY_ALIAS`, `ORBIT_KEY_PASSWORD`); local builds read the same values from the environment (`ORBIT_KEYSTORE_PATH` plus the password/alias variables). GitHub Actions (`.github/workflows/build.yml`) runs an unsigned compile check on every push, builds the signed APK as an artifact, and attaches it to a GitHub Release on version tags (`v*`). If the signing secrets are missing, the signed job fails clearly instead of falling back to a different key.
+
+## Building
+
+Requires JDK 17 and the Android SDK (platform 35, build-tools 35).
+
+```sh
+gradle :app:assembleRelease  # Gradle 8.9
+```
+
+With the signing environment variables set, the output APK is signed with the fixed release key.
 
 ## Build order
 
