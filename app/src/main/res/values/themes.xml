@@ -8,4 +8,10 @@
         <item name="android:textColorPrimary">#F5F0FF</item>
         <item name="android:textColorSecondary">#A79FC0</item>
     </style>
+    <style name="OrbitDialog" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">#0B0B0C</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">#F2F2F3</item>
+        <item name="android:textColorSecondary">#9A9AA0</item>
+    </style>
 </resources>

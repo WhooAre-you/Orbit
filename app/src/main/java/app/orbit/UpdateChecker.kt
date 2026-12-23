@@ -34,6 +34,7 @@ object UpdateChecker {
     private const val THROTTLE_MS = 30L * 60 * 1000
 
     fun maybeCheck(activity: Activity) {
+        L.init(activity)
         val prefs = activity.getSharedPreferences("orbit", Context.MODE_PRIVATE)
         val last = prefs.getLong("last_update_check", 0L)
         if (System.currentTimeMillis() - last < THROTTLE_MS) return
@@ -68,12 +69,12 @@ object UpdateChecker {
                 result.onSuccess { (tag, apkUrl) ->
                     when {
                         apkUrl == null ->
-                            if (!silent) toast(activity, "No APK in the latest release")
+                            if (!silent) toast(activity, L.t("No APK in the latest release"))
                         isNewer(tag, currentVersion(activity)) -> download(activity, tag, apkUrl)
-                        else -> if (!silent) toast(activity, "Orbit is up to date")
+                        else -> if (!silent) toast(activity, L.t("Orbit is up to date"))
                     }
                 }.onFailure {
-                    if (!silent) toast(activity, "Update check failed")
+                    if (!silent) toast(activity, L.t("Update check failed"))
                 }
             }
         }.start()
@@ -94,9 +95,9 @@ object UpdateChecker {
         }
         if (!activity.packageManager.canRequestPackageInstalls()) {
             AlertDialog.Builder(activity)
-                .setTitle("Update available")
-                .setMessage("Orbit $version is available. Allow Orbit to install updates so it can download and install it for you.")
-                .setPositiveButton("Allow") { _, _ ->
+                .setTitle(L.t("Update available"))
+                .setMessage(L.t("Orbit $version is available. Allow Orbit to install updates so it can download and install it for you."))
+                .setPositiveButton(L.t("Allow")) { _, _ ->
                     activity.startActivity(
                         Intent(
                             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -104,12 +105,12 @@ object UpdateChecker {
                         )
                     )
                 }
-                .setNegativeButton("Later", null)
+                .setNegativeButton(L.t("Later"), null)
                 .show()
             return
         }
         val request = DownloadManager.Request(Uri.parse(apkUrl))
-            .setTitle("Orbit $version update")
+            .setTitle(L.t("Orbit $version update"))
             .setMimeType("application/vnd.android.package-archive")
             .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Orbit-$version.apk")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -119,9 +120,9 @@ object UpdateChecker {
             .putString("update_download_version", version)
             .apply()
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Downloading Orbit $version")
-            .setMessage("0%")
-            .setNegativeButton("Hide", null)
+            .setTitle(L.t("Downloading Orbit $version"))
+            .setMessage(L.t("0%"))
+            .setNegativeButton(L.t("Hide"), null)
             .show()
         Thread {
             var done = false
@@ -144,7 +145,7 @@ object UpdateChecker {
                         if (dialog.isShowing) {
                             dialog.setMessage(
                                 if (total > 0) "$pct%  (${soFar / 1024} / ${total / 1024} KB)"
-                                else "Downloading…"
+                                else L.t("Downloading…")
                             )
                         }
                     }
@@ -159,23 +160,23 @@ object UpdateChecker {
                 if (activity.isFinishing) return@runOnUiThread
                 val uri = dm.getUriForDownloadedFile(id)
                 if (uri != null) promptInstall(activity, version, uri)
-                else toast(activity, "Update download failed")
+                else toast(activity, L.t("Update download failed"))
             }
         }.start()
     }
 
     private fun promptInstall(activity: Activity, version: String, uri: Uri) {
         AlertDialog.Builder(activity)
-            .setTitle("Orbit $version ready")
-            .setMessage("The update is downloaded. Install it now?")
-            .setPositiveButton("Install") { _, _ ->
+            .setTitle(L.t("Orbit $version ready"))
+            .setMessage(L.t("The update is downloaded. Install it now?"))
+            .setPositiveButton(L.t("Install")) { _, _ ->
                 val install = Intent(Intent.ACTION_VIEW).apply {
                     setDataAndType(uri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 activity.startActivity(install)
             }
-            .setNegativeButton("Later", null)
+            .setNegativeButton(L.t("Later"), null)
             .show()
     }
 

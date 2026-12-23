@@ -50,6 +50,47 @@ Not separately installed apps — tools inside the same app: each tool's code is
 ## Prototype
 An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the four screens and the four tools (scheduled tool, expenses, PDF, trim/compress) as interactive pages with trial data that resets, in the same look as the conceptual image.
 
+## v0.4.4-v0.4.5 scientific calculator + system solver + full-screen fix (2026-12-23)
+- Scientific calculator stays (not removed): digits/basic ops, parentheses, percent, sign, roots, x^y/x², nth root, log/ln, sin/cos/tan + inverse via INV, factorial, 1/x, pi/e, memory, DEG/RAD toggle, recent history above the keypad, ANS. Insert-result lives in the block calculator dialog.
+- Matrix + unknowns beside it: det/inverse/multiply/add stay; new system block (insertable in any note block) and tool card. Two inputs: [A|b] coefficient grid, or typed equations (2x1 + 3x2 = 7) parsed into the grid. Unknowns x1..xn renamable. Exact-fraction Gaussian elimination with row-operation steps; unique / infinite (free variables named) / no solution.
+- Full-screen: viewport becomes the whole screen, immersive flags hide status/nav bars, page re-fits edge-to-edge and re-renders; tap restores chrome.
+- Review fixes: duplicate parentheses row removed, history moved into the empty space above the keypad, chip rows scroll horizontally (no clipped/vertical labels), note editor bottom padding so the last solution line scrolls fully into view.
+
+## v0.4.2 calculator + code tools, v0.4.3 free blocks (2026-12-23)
+
+- Standalone calculator: digits, + − × ÷, %, ±, parentheses, memory (MC/MR/M+/M−), big result, live preview; matrix calculator inside it (A/B grids, exact fractions).
+- Code tools from Tools, local files: HTML editor (monospace, syntax colours, live WebView preview below) and C++ editor (monospace, colours, save files, no compiler — size). Python/Java later.
+- PDF search: text extraction prefetches in the background when a PDF opens, last query is saved and re-runs on open, so the first search returns immediately.
+- Notes correction: the fixed question+steps template is cancelled. A note is a list of user-added blocks (question / step / note, any order, none imposed); + under the note opens a type picker; each block has a type chip on top (tap changes type), free text with no forced numbering, insert buttons (matrix / calculator / converter) on every block including the first, drag handle to reorder, delete/duplicate/copy/convert with undo. One editor for the PDF sheet and the standalone Notes tool; old notes migrate to blocks.
+
+## v0.4.1 toolbar + dialog polish (2026-12-23)
+
+- PDF toolbar: Notes moved up second and accent-filled, Hide is icon-only at the edge, all labels single-line.
+- All dialogs use the dark Orbit dialog theme (card surface, white text), matching the schedule dialog.
+- PDF search status says Searching… / No results / no-text-layer instead of dots; stream decoding is lazy (only content and ToUnicode streams inflate) so search starts faster.
+
+## v0.4.0 solution sheet / Notes (2026-12-23)
+
+- One editor component, two entries: inside the PDF (draggable sheet, half screen up to 85%, page visible above, stored per document+page, notes and highlights remapped on page delete/add with undo) and a standalone Notes tool (titled list, optional subject link, stored per note id).
+- Surface: question blocks with editable titles, numbered steps, Enter starts a new step, +step/+question, long-press menu (delete/duplicate/copy/convert to matrix or text) with an undo bar for delete and convert.
+- Matrix steps: 2x2 by default, rows/columns adjustable to 5x5, fractions and negatives accepted.
+- Converter: binary/octal/decimal/hex plus 8/16-bit two's complement, pinnable as a step.
+- Calculator: determinant, inverse, transpose, scalar multiply, add, subtract, multiply with exact fraction results added as a new step with an operation label; impossible operations explain why.
+- No finger drawing in v1. No libraries, fully offline, local JSON storage.
+
+## v0.4.0 file navigation + PDF search (2026-12-23)
+
+- Viewer close: ✕ button on top and start-edge swipe return to the file list with scroll position preserved; system back closes the viewer first.
+- Folder browsing: breadcrumb (Subject / Subfolder / ...) with tap-to-jump, Back to subject from any depth, system back pops exactly one level.
+- In-document PDF search: lightweight built-in text extractor (objects, FlateDecode, ToUnicode CMaps, Pages-tree order, text positions); results list page numbers, tap jumps to the page with the term highlighted; scanned files with no text layer get a clear message.
+- Reading chrome: toolbar Hide button and full-screen mode (top bar, toolbar and system bars hidden, page fills the screen); tap the page to bring chrome back.
+
+## v0.4.0 language choice (2026-12-23)
+
+- Tools > Language toggles English (default) / Arabic, persisted; switching recreates the activity.
+- All fixed UI strings translated (Home, Tools, Study, All, schedule, dialogs, PDF toolbar, update prompts); user data (app/file/group/category/subject names, schedule titles) is never translated, only the two default category names.
+- Arabic uses RTL layout direction, relative padding/margins, flipped back/chevron glyphs, no letter-spacing (it breaks Arabic joining), Arabic date/time formats with Western digits, and bidi-isolated embedded Latin names.
+
 ## v0.3.4 dialog language (2026-12-23)
 
 - Dialogs and date/time pickers use the dark card language: surface, hairline border, white text.
