@@ -77,3 +77,5 @@ With the signing environment variables set, the output APK is signed with the fi
 - Every update or new decision is recorded here and in PLAN.md, and code is pushed to GitHub as work progresses.
 - Every version is tested on the real phone, and APK size and usage are reviewed before continuing on top of it.
 - No keys, passwords, or personal data in the code or the repo, ever — the repo may be shown to other AI tools or used in a portfolio.
+
+- PDF text selection snaps to whole words with draggable start/end handles; copied/solved text follows handle drags.

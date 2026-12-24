@@ -279,3 +279,5 @@ tour taps. Long tours run while Ali sleeps.
   new top bar visible) still owed: emulator system_server
   crash-loop under host memory pressure blocked it repeatedly.
 - All same signing cert. Test files dummy generated text only.
+
+- v0.5.18: word-level selection handles on PDF text runs; dragging either handle expands/shrinks by whole words and Copy/Solve text updates live (label under reader). Dummy-text proof pending emulator recovery.

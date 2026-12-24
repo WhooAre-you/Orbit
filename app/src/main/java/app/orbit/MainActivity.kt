@@ -131,6 +131,13 @@ class MainActivity : Activity() {
     private var pdfSearchRect: RectF? = null
     private var pdfSearchPage = -1
     private var pdfRuns: List<PdfText.Run>? = null
+    // Word-level text selection: handles drag over these words.
+    private data class SelWord(val text: String, val left: Float,
+        val top: Float, val right: Float, val bottom: Float, val line: Int)
+    private var selWords: List<SelWord> = emptyList()
+    private var selStart = -1
+    private var selEnd = -1
+    private var selWordPage = -1
     private var pdfRestorePlace = true
     private var pdfResumeZoom = 1f
     private var pdfResumeCx = 0.5f
@@ -2820,15 +2827,33 @@ class MainActivity : Activity() {
         // Appears right after a selection drag: copy/solve without
         // leaving the reader or reopening menus.
         val selBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPaddingRelative(0, dp(8), 0, 0)
             visibility = View.GONE
         }
-        selBar.addView(chip("Copy selection", true) { copyPdfSelection() })
-        selBar.addView(chip("Solve selection", false) { solvePdfSelection() })
-        selBar.addView(chip("✕", false) { selBar.visibility = View.GONE })
-        hv.onSelectionDone = { selBar.visibility = View.VISIBLE }
+        val selLabel = TextView(this).apply {
+            textSize = 13f; setTextColor(textMain); gravity = Gravity.CENTER
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            setPaddingRelative(dp(12), 0, dp(12), dp(4))
+        }
+        selBar.addView(selLabel)
+        val selRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+        }
+        selRow.addView(chip("Copy selection", true) { copyPdfSelection() })
+        selRow.addView(chip("Solve selection", false) { solvePdfSelection() })
+        selRow.addView(chip("✕", false) {
+            selBar.visibility = View.GONE; clearWordSelection(); hv.invalidate()
+        })
+        selBar.addView(selRow)
+        hv.onSelectionChanged = { txt ->
+            selLabel.text = txt; selBar.visibility = View.VISIBLE
+        }
+        hv.onSelectionDone = {
+            selBar.visibility = View.VISIBLE
+            finalizeWordSelection { txt -> selLabel.text = txt }
+        }
         root.addView(selBar)
 
         // Bottom toolbar: grouped tools only.
@@ -3076,6 +3101,7 @@ class MainActivity : Activity() {
         val renderer = pdfRenderer ?: return
         if (renderer.pageCount == 0) return
         pdfPage = index.coerceIn(0, renderer.pageCount - 1)
+        if (selWordPage != pdfPage) clearWordSelection()
         val page = renderer.openPage(pdfPage)
         val pw = page.width; val ph = page.height
         // Render sharp: at least 2x the screen width, more when zoomed,
@@ -4178,9 +4204,119 @@ class MainActivity : Activity() {
         return candidates.firstOrNull()
     }
 
+
+    private fun clearWordSelection() {
+        selWords = emptyList(); selStart = -1; selEnd = -1; selWordPage = -1
+    }
+    private fun wordSelectionActive() =
+        selWordPage == pdfPage && selStart >= 0 && selEnd >= selStart &&
+        selEnd < selWords.size
+    private fun selectionWordText(): String {
+        if (!wordSelectionActive()) return ""
+        val lines = mutableListOf<MutableList<String>>()
+        var lastLine = -1
+        for (i in selStart..selEnd) {
+            val w = selWords[i]
+            if (w.line != lastLine) { lines.add(mutableListOf()); lastLine = w.line }
+            lines.last().add(w.text)
+        }
+        return lines.joinToString("\n") { it.joinToString(" ") }.trim()
+    }
+    private fun buildSelWords(page: Int): List<SelWord> {
+        val runs = pdfRuns?.filter { it.page == page && it.text.isNotBlank() }
+            ?: return emptyList()
+        val sorted = runs.sortedWith(compareBy({ it.top }, { it.left }))
+        val lines = mutableListOf<MutableList<PdfText.Run>>()
+        for (r in sorted) {
+            val cy = (r.top + r.bottom) / 2f
+            val line = lines.lastOrNull()
+            val lineCy = line?.let { (it.first().top + it.first().bottom) / 2f }
+            if (line == null || lineCy == null ||
+                kotlin.math.abs(cy - lineCy) > max(0.008f, (r.bottom - r.top) * 0.6f))
+                lines.add(mutableListOf(r)) else line.add(r)
+        }
+        val words = mutableListOf<SelWord>()
+        lines.forEachIndexed { li, lineRuns ->
+            for (r in lineRuns.sortedBy { it.left }) {
+                val len = max(1, r.text.length)
+                for (m in Regex("\\S+").findAll(r.text)) {
+                    val l = r.left + (r.right - r.left) * m.range.first / len
+                    val rr = r.left + (r.right - r.left) * (m.range.last + 1) / len
+                    words.add(SelWord(m.value, l, r.top, max(rr, l + 0.004f), r.bottom, li))
+                }
+            }
+        }
+        return words
+    }
+    private fun updateSelectionStroke() {
+        if (!wordSelectionActive()) return
+        val chosen = selWords.subList(selStart, selEnd + 1)
+        val rect = mutableListOf(-4f,
+            chosen.minOf { it.left }, chosen.minOf { it.top },
+            chosen.maxOf { it.right }, chosen.maxOf { it.bottom })
+        val strokes = highlights.getOrPut(pdfPage) { mutableListOf() }
+        val idx = strokes.indexOfLast { it.firstOrNull() == -4f }
+        if (idx >= 0) strokes[idx] = rect else strokes.add(rect)
+        saveHighlights()
+    }
+    /** Snap the dragged rectangle to whole words; handles then take over. */
+    private fun finalizeWordSelection(done: (String) -> Unit) {
+        val rect = highlights[pdfPage]?.lastOrNull {
+            it.firstOrNull() == -4f && it.size >= 5 }
+        if (rect == null) { done(""); return }
+        fun snap(): Boolean {
+            val words = buildSelWords(pdfPage)
+            if (words.isEmpty()) return false
+            val x1 = min(rect[1], rect[3]); val x2 = max(rect[1], rect[3])
+            val y1 = min(rect[2], rect[4]); val y2 = max(rect[2], rect[4])
+            val inside = words.indices.filter { i ->
+                val w = words[i]
+                w.right >= x1 - 0.01f && w.left <= x2 + 0.01f &&
+                w.bottom >= y1 - 0.02f && w.top <= y2 + 0.02f
+            }
+            if (inside.isEmpty()) return false
+            selWords = words; selStart = inside.first(); selEnd = inside.last()
+            selWordPage = pdfPage; updateSelectionStroke()
+            highlightView?.invalidate(); done(selectionWordText())
+            return true
+        }
+        if (pdfRuns != null) { if (!snap()) done(""); return }
+        val uri = pdfUri ?: run { done(""); return }
+        Thread {
+            val runs = try {
+                contentResolver.openInputStream(uri)?.use {
+                    PdfText.extract(it.readBytes()) } ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+            if (pdfUri == uri) pdfRuns = runs
+            runOnUiThread { if (!snap()) done("") }
+        }.start()
+    }
+    private fun nearestSelWord(nx: Float, ny: Float): Int {
+        var best = -1; var bestD = Float.MAX_VALUE
+        for (i in selWords.indices) {
+            val w = selWords[i]
+            val dx = when { nx < w.left -> w.left - nx; nx > w.right -> nx - w.right; else -> 0f }
+            val dy = when { ny < w.top -> w.top - ny; ny > w.bottom -> ny - w.bottom; else -> 0f }
+            val d = dx * dx + (dy * 1.6f) * (dy * 1.6f)
+            if (d < bestD) { bestD = d; best = i }
+        }
+        return best
+    }
+    /** Dragging a handle moves that end word by word; the text that
+     *  Copy/Solve will use is recomputed on every move. */
+    private fun moveSelHandle(start: Boolean, nx: Float, ny: Float): String {
+        if (!wordSelectionActive()) return ""
+        val idx = nearestSelWord(nx, ny)
+        if (idx < 0) return selectionWordText()
+        if (start) selStart = min(idx, selEnd) else selEnd = max(idx, selStart)
+        updateSelectionStroke()
+        return selectionWordText()
+    }
+
     /** Text inside the last selection rectangle, on a background
      *  thread; empty string when there is no selection/text. */
     private fun withPdfSelectionText(cb: (String) -> Unit) {
+        if (wordSelectionActive()) { cb(selectionWordText()); return }
         val uri = pdfUri
         val rect = highlights[pdfPage]?.lastOrNull {
             it.firstOrNull() == -4f && it.size >= 5
@@ -6154,6 +6290,8 @@ class MainActivity : Activity() {
         var onTap: (() -> Unit)? = null
         var onTextTap: ((Float, Float) -> Unit)? = null
         var onSelectionDone: (() -> Unit)? = null
+        var onSelectionChanged: ((String) -> Unit)? = null
+        private var draggingHandle = -1 // 0 start, 1 end
         var fitWidth = false
         private var regionBmp: Bitmap? = null
         private var regionNorm: RectF? = null
@@ -6301,11 +6439,60 @@ class MainActivity : Activity() {
             }
             canvas.save()
             canvas.translate(ox, oy)
-            val strokes = highlights[pdfPage]?.toMutableList() ?: mutableListOf()
+            var strokes = highlights[pdfPage]?.toMutableList() ?: mutableListOf()
+            if (wordSelectionActive()) {
+                val idx = strokes.indexOfLast { it.firstOrNull() == -4f }
+                if (idx >= 0) strokes.removeAt(idx)
+            }
             currentStroke?.let { strokes.add(it) }
             drawStrokes(canvas, strokes, w, h)
+            if (wordSelectionActive()) drawWordSelection(canvas, w, h)
             pdfTexts[pdfPage]?.let { drawPdfTexts(canvas, it, w, h) }
             canvas.restore()
+        }
+
+        private fun handleNorm(start: Boolean): Pair<Float, Float> {
+            val word = selWords[if (start) selStart else selEnd]
+            return (if (start) word.left else word.right) to word.bottom
+        }
+        private fun drawWordSelection(canvas: Canvas, w: Float, h: Float) {
+            val fill = Paint().apply {
+                color = Color.argb(95, 255, 235, 59); isAntiAlias = true }
+            val edge = Paint().apply {
+                color = Color.rgb(25, 25, 30); style = Paint.Style.STROKE
+                strokeWidth = dp(1).toFloat(); isAntiAlias = true }
+            for (i in selStart..selEnd) {
+                val word = selWords[i]
+                val r = RectF(word.left * w, word.top * h,
+                    word.right * w, word.bottom * h)
+                canvas.drawRect(r, fill); canvas.drawRect(r, edge)
+            }
+            for (start in listOf(true, false)) {
+                val (nx, ny) = handleNorm(start)
+                val cx = nx * w; val cy = ny * h
+                val stem = Paint().apply {
+                    color = Color.rgb(25, 25, 30); strokeWidth = dp(2).toFloat()
+                    strokeCap = Paint.Cap.ROUND; isAntiAlias = true }
+                canvas.drawLine(cx, cy - dp(2), cx, cy + dp(14), stem)
+                canvas.drawCircle(cx, cy + dp(20), dp(11).toFloat(),
+                    Paint().apply { color = Color.rgb(25, 25, 30); isAntiAlias = true })
+                canvas.drawCircle(cx, cy + dp(20), dp(11).toFloat(),
+                    Paint().apply { color = Color.WHITE
+                        style = Paint.Style.STROKE
+                        strokeWidth = dp(2).toFloat(); isAntiAlias = true })
+            }
+        }
+        private fun handleAt(x: Float, y: Float): Int {
+            if (!wordSelectionActive()) return -1
+            val w = pagePxW() * zoom; val h = pagePxH() * zoom
+            for ((which, start) in listOf(0 to true, 1 to false)) {
+                val (nx, ny) = handleNorm(start)
+                val cx = originX() + nx * w
+                val cy = originY() + ny * h + dp(20)
+                val dx = x - cx; val dy = y - cy
+                if (dx * dx + dy * dy <= dp(38) * dp(38)) return which
+            }
+            return -1
         }
 
         private fun toNormalized(x: Float, y: Float): Pair<Float, Float> =
@@ -6349,14 +6536,21 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_DOWN -> {
                     lastX = event.x; lastY = event.y
                     downX = event.x; downY = event.y
+                    draggingHandle = if (annotationMode == "selection")
+                        handleAt(event.x, event.y) else -1
                     val (nx, ny) = toNormalized(event.x, event.y)
+                    if (draggingHandle >= 0) {
+                        // handle drag: no new stroke
+                    } else
                     when (annotationMode) {
                         "highlight" ->
                             currentStroke = mutableListOf(-1f, nx, ny)
                         "pen" -> currentStroke = mutableListOf(-2f, nx, ny)
                         "marker" -> currentStroke = mutableListOf(-3f, nx, ny)
-                        "selection" ->
+                        "selection" -> {
+                            clearWordSelection()
                             currentStroke = mutableListOf(-4f, nx, ny, nx, ny)
+                        }
                         "eraser" -> eraseAt(nx, ny)
                         "text" -> onTextTap?.invoke(nx, ny)
                     }
@@ -6364,7 +6558,7 @@ class MainActivity : Activity() {
                 MotionEvent.ACTION_POINTER_DOWN -> {
                     // Second finger cancels the in-progress stroke
                     // (nothing is saved) and takes over as pan/zoom.
-                    currentStroke = null; multiTouch = true
+                    currentStroke = null; draggingHandle = -1; multiTouch = true
                     invalidate()
                 }
                 MotionEvent.ACTION_POINTER_UP -> {
@@ -6374,7 +6568,12 @@ class MainActivity : Activity() {
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (multiTouch || event.pointerCount >= 2) {
+                    if (draggingHandle >= 0 && event.pointerCount == 1) {
+                        val (nx, ny) = toNormalized(event.x, event.y)
+                        val txt = moveSelHandle(draggingHandle == 0, nx, ny)
+                        onSelectionChanged?.invoke(txt)
+                        invalidate()
+                    } else if (multiTouch || event.pointerCount >= 2) {
                         // pan/zoom handled by the scaler
                     } else if (highlightMode) {
                         val (nx, ny) = toNormalized(event.x, event.y)
@@ -6397,7 +6596,11 @@ class MainActivity : Activity() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (multiTouch) {
+                    if (draggingHandle >= 0) {
+                        draggingHandle = -1
+                        onSelectionChanged?.invoke(selectionWordText())
+                        invalidate()
+                    } else if (multiTouch) {
                         multiTouch = false; currentStroke = null
                         if (event.actionMasked == MotionEvent.ACTION_UP &&
                             zoom > 1.05f) onPanSettled?.invoke()
