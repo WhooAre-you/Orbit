@@ -1504,8 +1504,10 @@ class MainActivity : Activity() {
                         val size: Long)
         val cands = LinkedHashMap<String, Cand>()
         fun addCand(name: String, uri: Uri, mime: String, size: Long = -1) {
+            val clean = if (name.isBlank() || name == "Shared file")
+                displayName(uri) else name
             if (cands.size < 1000)
-                cands.putIfAbsent(uri.toString(), Cand(name, uri, mime, size))
+                cands.putIfAbsent(uri.toString(), Cand(clean, uri, mime, size))
         }
         // Linked subject folders, recursively (all files, not only
         // viewer-supported ones, so names/text files are findable).
@@ -1607,7 +1609,7 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {}
             }
         }
-        return hits
+        return hits.distinctBy { it.name.lowercase() + "|" + it.page + "|" + it.sub }
     }
 
     // ---------- Training (MCQ file) ----------
@@ -2738,7 +2740,6 @@ class MainActivity : Activity() {
             text = pdfTitle; textSize = 18f; typeface = Typeface.DEFAULT_BOLD
             setTextColor(textMain); maxLines = 1; ellipsize = TextUtils.TruncateAt.END
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        top.addView(chip("‹", false) { gotoPage(pdfPage - 1) })
         pdfPageLabel = TextView(this).apply {
             textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textMain)
             gravity = Gravity.CENTER
@@ -2747,28 +2748,31 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
         }
         top.addView(pdfPageLabel)
-        top.addView(chip("›", false) { gotoPage(pdfPage + 1) })
         top.addView(chip("⌕", false) { showPdfSearch() })
         lateinit var toggleChrome: () -> Unit
-        lateinit var fitChip: TextView
-        fitChip = chip(L.t(if (prefs.getBoolean("pdf_fit_width", false))
-            "Fit page" else "Fit width"), false) {
-            val now = !prefs.getBoolean("pdf_fit_width", false)
-            prefs.edit().putBoolean("pdf_fit_width", now).apply()
-            fitChip.text = L.t(if (now) "Fit page" else "Fit width")
-            highlightView?.fitWidth = now
-            highlightView?.invalidate()
-        }
-        top.addView(fitChip)
-        top.addView(chip("⛶", false) { toggleChrome() })
-        top.addView(TextView(this).apply {
-            text = "✕"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(textMain); gravity = Gravity.CENTER
-            background = rounded(card, dp(12))
-            setPaddingRelative(dp(14), dp(8), dp(14), dp(8))
-            layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginStart = dp(8) }
-            contentDescription = L.t("Close")
-            setOnClickListener { closePdfToFiles() }
+        top.addView(chip("⋯", false) {
+            val fitLabel = L.t(if (prefs.getBoolean("pdf_fit_width", false))
+                "Fit page" else "Fit width")
+            AlertDialog.Builder(this, R.style.OrbitDialog)
+                .setItems(arrayOf(
+                    "‹  " + L.t("Previous page"),
+                    "›  " + L.t("Next page"),
+                    "↔  " + fitLabel,
+                    "⛶  " + L.t("Full screen"),
+                    "✕  " + L.t("Close"))) { _, which ->
+                    when (which) {
+                        0 -> gotoPage(pdfPage - 1)
+                        1 -> gotoPage(pdfPage + 1)
+                        2 -> {
+                            val now = !prefs.getBoolean("pdf_fit_width", false)
+                            prefs.edit().putBoolean("pdf_fit_width", now).apply()
+                            highlightView?.fitWidth = now
+                            highlightView?.invalidate()
+                        }
+                        3 -> toggleChrome()
+                        4 -> closePdfToFiles()
+                    }
+                }.show()
         })
         root.addView(top)
 
