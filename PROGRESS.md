@@ -59,7 +59,7 @@ onRenderProcessGone guard added. Later app-died lines are reinstalls.
 
 ## Unverified
 Real-phone speed/preview/pinch, C++ screenshot, update tap, remaining
-tour taps. Long tours run while Ali sleeps.
+tour taps. Long tours run overnight.
 
 ## v0.4.6 (2026-12-23)
 - Notes: Samsung-style open page (title, free writing, drawing canvas,
@@ -308,3 +308,37 @@ tour taps. Long tours run while Ali sleeps.
   External SAF folder grants cannot travel; entries restore, folder may
   need re-picking once on a new device.
 - Arabic strings added. v0.5.20 code 39, 451,619 B, same signing cert.
+
+## v0.5.21 missing external files / relink (2026-12-24)
+- Export lists external recent PDFs in externalFiles, never copies them.
+- Import marks unreadable ones backup_missing; Recent shows
+  "not in backup" and Tools > Backup lists each with Choose file.
+- Relink remaps hl/txt/resume/place/imgzoom/vidpos/pdfnotes keys and
+  recent/notes URI references to the picked file, then opens it.
+- Proof (emulator, dummy data only): exported zip (orbit-backup.json +
+  files/shared/...; external dummy PDF listed, not copied), pulled and
+  inspected it, pm clear + reinstall same APK, imported. Recent showed
+  notes returned and "dummy-orbit.pdf · Page 37 · not in backup"
+  (264). Relink dialog (265) -> Choose file -> opened at 37/40 (266),
+  highlight on page 1 restored (267), note body restored (268).
+
+## v0.5.22 interactive MCQ training (2026-12-24)
+- Tools > Training opens a question file (text/JSON, or PDF best-effort
+  from its text layer; also PDF reader overflow > Training, and VIEW
+  intent for text/JSON). Format: Q: / A)-D) / /* B / E: explanation
+  (Answer:/Explanation: and JSON also accepted).
+- One question per screen, Correct/Wrong feedback with green/red,
+  explanation hidden behind Explain, duplicates removed, final score.
+- "This answer is correct" flags a question (persisted by question
+  hash); flagged questions are excluded from the score denominator.
+
+## v0.5.23 MCQ marker forms + read count (2026-12-24)
+- Answer marker accepted as `* B`, `Answer: B`, and legacy `/* B`
+  (also inline in PDF text lines); explanation `E:`/`Explain:`/
+  `Explanation:` hidden behind Explain as before.
+- Parser counts Q: blocks; unreadable blocks (missing options or
+  answer) show "Read X of Y questions" (Arabic: قريت X من Y سؤال)
+  on the training screen, and Read 0 of Y as a toast if none parse.
+  Valid duplicates removed on purpose do not count as unread.
+- Converted question files rewritten from `/* X` to `* X`.
+- v0.5.23 code 42, 459,811 B, same signing cert.

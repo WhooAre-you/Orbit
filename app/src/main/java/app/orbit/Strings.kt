@@ -64,7 +64,8 @@ object L {
             to "Orbit {1} متاح. اسمح لـ Orbit يثبّت التحديثات عشان ينزّله ويثبّتهولك.",
         Regex("""in (\d+)d (\d+)h""") to "بعد {1} يوم و{2} ساعة",
         Regex("""in (\d+)h (\d+)m""") to "بعد {1} ساعة و{2} دقيقة",
-        Regex("""in (\d+)m""") to "بعد {1} دقيقة"
+        Regex("""in (\d+)m""") to "بعد {1} دقيقة",
+        Regex("""Read (\d+) of (\d+) questions""") to "قريت {1} من {2} سؤال"
     )
 
     private val MAP: Map<String, String> = mapOf(
@@ -333,6 +334,10 @@ object L {
         "Next" to "التالي",
         "Score" to "النتيجة",
         "No questions found in this file" to "مفيش أسئلة في الملف ده",
+        "Explain" to "اشرح",
+        "This answer is correct" to "الإجابة دي صح",
+        "Flagged - not counted" to "متعلّم عليها - مش محسوبة",
+        "Loading…" to "بيحمّل…",
         "New note" to "ملاحظة جديدة",
         "Solution sheets: questions, steps, matrices" to "ورق حل: أسئلة وخطوات ومصفوفات",
         "No notes yet." to "لسه مفيش ملاحظات.",
@@ -422,6 +427,10 @@ object L {
 "Import failed: not an Orbit backup" to "الاستيراد فشل: دي مش نسخة Orbit احتياطية",
 "This replaces all current Orbit data with the backup. Continue?" to "ده هيبدّل كل بيانات Orbit الحالية بالنسخة الاحتياطية. تكمّل؟",
 "Import" to "استيراد",
+"not in backup" to "مش في النسخة الاحتياطية",
+"not in backup · Choose file to relink" to "مش في النسخة الاحتياطية · اختار الملف عشان تربطه",
+"Choose file" to "اختار الملف", "File relinked" to "الملف اتربط",
+"This file was not in the backup. Choose it on this device to relink its notes, highlights and place." to "الملف ده ماكانش في النسخة الاحتياطية. اختاره على الجهاز ده عشان ملاحظاته والهايلايت ومكانه يرجعوا له.",
 "Tap to open" to "دوس للفتح",
 "Searching files and PDFs…" to "بدور في الملفات والـPDF…",
 "Page" to "صفحة",

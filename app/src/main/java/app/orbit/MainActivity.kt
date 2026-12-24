@@ -223,6 +223,7 @@ class MainActivity : Activity() {
             val uri = intent.data ?: return
             if ((intent.type ?: "") == "application/pdf" ||
                 uri.toString().endsWith(".pdf", true)) openPdf(uri)
+            else loadMcq(uri)
             return
         }
         if (intent.action != Intent.ACTION_SEND &&
@@ -574,9 +575,13 @@ class MainActivity : Activity() {
                 if (name.isEmpty()) continue
                 if (!seenRecent.add(recentKey("file", name))) continue
                 val page = prefs.getInt("resume_" + highlightKey(uri), 0)
+                val missing = backupMissing().any {
+                    it.first == uri.toString() }
                 recent.add(Triple(o.optLong("at"), "▤  " + L.iso(name) +
-                    "  ·  " + L.t("Page") + " " + (page + 1)) {
-                    openPdf(uri)
+                    "  ·  " + L.t("Page") + " " + (page + 1) +
+                    if (missing) "  ·  " + L.t("not in backup") else "") {
+                    if (missing) relinkMissing(uri.toString(), name)
+                    else openPdf(uri)
                 })
             }
         } catch (e: Exception) {}
@@ -1624,11 +1629,36 @@ class MainActivity : Activity() {
     }
 
     // ---------- Training (MCQ file) ----------
+    // File format (text, or best-effort from a PDF text layer):
+    //   Q: question
+    //   A) ...  B) ...  C) ...  D) ...
+    //   * B            (also accepted: Answer: B, and legacy /* B)
+    //   E: explanation (also accepted: Explain:/Explanation:)
+    // JSON arrays are also accepted. If some Q: blocks cannot be read
+    // (missing options/answer), the session says "Read X of Y
+    // questions" instead of silently dropping them.
     private data class Mcq(val q: String, val options: List<String>,
-                           val answer: Int)
+                           val answer: Int, val explanation: String = "")
 
-    private fun parseMcq(text: String): List<Mcq> {
+    private data class McqParse(val questions: List<Mcq>, val expected: Int)
+
+    private fun parseMcq(text: String): McqParse {
         val out = mutableListOf<Mcq>()
+        val seen = HashSet<String>()
+        var duplicates = 0 // valid but repeated: removed on purpose
+        fun add(q: String, options: List<String>, answer: Int,
+                explanation: String) {
+            val cleanQ = q.trim()
+            val cleanOpts = options.map { it.trim() }
+            if (cleanQ.isEmpty() || cleanOpts.size < 2 ||
+                answer !in cleanOpts.indices) return
+            // No repeats: same question + options only once.
+            val key = (cleanQ + "|" + cleanOpts.joinToString("|"))
+                .lowercase().replace(Regex("\\s+"), " ")
+            if (seen.add(key))
+                out.add(Mcq(cleanQ, cleanOpts, answer, explanation.trim()))
+            else duplicates++
+        }
         val trimmed = text.trim()
         if (trimmed.startsWith("[")) {
             try {
@@ -1645,63 +1675,186 @@ class MainActivity : Activity() {
                             .firstOrNull()?.let { it - 'A' } ?: -1
                         else -> -1
                     }
-                    if (opts.size >= 2 && ans in opts.indices)
-                        out.add(Mcq(o.optString("question"), opts, ans))
+                    add(o.optString("question"), opts, ans,
+                        o.optString("explanation"))
                 }
-                return out
+                return McqParse(out, arr.length() - duplicates)
             } catch (e: Exception) { /* fall through to text */ }
         }
+        // Best effort for PDF text where markers share a line.
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+            .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer:|Ans:|Correct:|/\\*|\\*\\s*[A-Ea-e]\\b))"), "$1\n")
+            .replace(Regex("(?m)(\\S)[ \\t]{2,}(?=[A-E][).]\\s)"), "$1\n")
         var q: String? = null
-        var opts = mutableListOf<String>()
-        var ans = -1
+        var opts = linkedMapOf<Char, String>()
+        var ansLetter: Char? = null
+        var explanation = ""
+        var field = "" // q | opt | e
+        var lastOpt: Char? = null
+        var expected = 0 // Q: blocks seen, readable or not
         fun flush() {
-            if (q != null && opts.size >= 2 && ans in opts.indices)
-                out.add(Mcq(q!!, opts.toList(), ans))
-            q = null; opts = mutableListOf(); ans = -1
+            val letters = opts.keys.sorted()
+            val ans = ansLetter?.let { letters.indexOf(it) } ?: -1
+            if (q != null) {
+                expected++
+                add(q!!, letters.map { opts[it] ?: "" }, ans, explanation)
+            }
+            q = null; opts = linkedMapOf(); ansLetter = null
+            explanation = ""; field = ""; lastOpt = null
         }
-        for (raw in text.lines()) {
+        fun append(cont: String) {
+            when (field) {
+                "q" -> q = (q ?: "") + "\n" + cont
+                "e" -> explanation += (if (explanation.isEmpty()) "" else "\n") + cont
+                "opt" -> lastOpt?.let { opts[it] = (opts[it] ?: "") + " " + cont }
+            }
+        }
+        val qRe = Regex("^(?:Q|Question|س)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+        val optRe = Regex("^([A-Ea-e])\\s*[).:]\\s+(.*)$")
+        // Answer marker, all forms: "* B", "Answer: B", legacy "/* B".
+        val markRe = Regex("^(?:/\\*|\\*|Answer|Ans|Correct)\\s*:?\\s*\\(?([A-Ea-e])\\)?\\b.*$",
+            RegexOption.IGNORE_CASE)
+        val eRe = Regex("^(?:E|Explanation|Explain|الشرح)\\s*:\\s*(.*)$",
+            RegexOption.IGNORE_CASE)
+        for (raw in normalized.lines()) {
+            if (raw.isBlank()) continue
+            val indented = raw.startsWith("  ") || raw.startsWith("\t")
             val line = raw.trim()
+            val qm = if (indented) null else qRe.find(line)
+            val em = if (indented) null else eRe.find(line)
+            val mm = if (indented) null else markRe.find(line)
+            val om = if (indented) null else optRe.find(line)
             when {
-                line.startsWith("Q:", true) ||
-                line.startsWith("Question:", true) -> {
-                    flush(); q = line.substringAfter(":").trim()
+                qm != null -> { flush(); q = qm.groupValues[1]; field = "q" }
+                em != null && q != null -> {
+                    explanation = em.groupValues[1]; field = "e"
                 }
-                Regex("""^[A-Da-d][).]\s+""").containsMatchIn(line) ->
-                    opts.add(line.replace(
-                        Regex("""^[A-Da-d][).]\s+"""), ""))
-                line.startsWith("Answer:", true) -> {
-                    val v = line.substringAfter(":").trim()
-                    ans = v.uppercase().firstOrNull()?.let { it - 'A' }
-                        ?: -1
-                    flush()
+                mm != null && q != null -> {
+                    ansLetter = mm.groupValues[1].uppercase()[0]; field = ""
                 }
-                line.isNotEmpty() && q != null && opts.isEmpty() ->
-                    q = q + " " + line
+                om != null && q != null && run {
+                    // Options arrive in order A, B, C...; this keeps
+                    // code lines inside a question from becoming options.
+                    val letter = om.groupValues[1].uppercase()[0]
+                    letter == 'A' + opts.size || opts.containsKey(letter)
+                } -> {
+                    val letter = om.groupValues[1].uppercase()[0]
+                    var body = om.groupValues[2].trim()
+                    // Inline correct marker: "B) text /*" or "B) * text"
+                    if (body.endsWith("/*") || body.endsWith("*")) {
+                        ansLetter = letter
+                        body = body.removeSuffix("/*").removeSuffix("*").trim()
+                    }
+                    if (body.startsWith("* ")) {
+                        ansLetter = letter; body = body.substring(2).trim()
+                    }
+                    opts[letter] = body; lastOpt = letter; field = "opt"
+                }
+                q != null -> append(line)
             }
         }
         flush()
-        return out
+        return McqParse(out, expected - duplicates)
     }
 
-    private fun showTraining(questions: List<Mcq>) {
+    /** Rebuild reading lines from PDF text runs (best effort). */
+    private fun pdfRunsToText(runs: List<PdfText.Run>): String {
+        val sb = StringBuilder()
+        for ((_, pageRuns) in runs.groupBy { it.page }.toSortedMap()) {
+            val sorted = pageRuns.sortedWith(
+                compareBy({ it.top }, { it.left }))
+            var lineTop: Float? = null
+            val line = mutableListOf<PdfText.Run>()
+            fun flushLine() {
+                if (line.isNotEmpty()) {
+                    sb.append(line.sortedBy { it.left }
+                        .joinToString(" ") { it.text.trim() }).append('\n')
+                    line.clear()
+                }
+            }
+            for (run in sorted) {
+                val top = lineTop
+                if (top == null || kotlin.math.abs(run.top - top) > 0.008f) {
+                    flushLine(); lineTop = run.top
+                }
+                line.add(run)
+            }
+            flushLine()
+        }
+        return sb.toString()
+    }
+
+    private fun loadMcq(uri: Uri) {
+        toast("Loading…")
+        Thread {
+            var noTextLayer = false
+            var expected = 0
+            val qs = try {
+                val bytes = contentResolver.openInputStream(uri)?.use {
+                    it.readBytes() } ?: ByteArray(0)
+                val text = if (bytes.size > 4 &&
+                    String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF") {
+                    val runs = PdfText.extract(bytes)
+                    if (runs.sumOf { it.text.length } < 20)
+                        noTextLayer = true
+                    pdfRunsToText(runs)
+                } else String(bytes, Charsets.UTF_8)
+                val parsed = parseMcq(text)
+                expected = parsed.expected
+                parsed.questions
+            } catch (e: Exception) { emptyList() }
+            runOnUiThread {
+                when {
+                    qs.isNotEmpty() -> showTraining(qs, expected)
+                    expected > 0 -> toast(L.t(
+                        "Read 0 of $expected questions"))
+
+                    noTextLayer -> toast("This file has no text layer")
+                    else -> toast("No questions found in this file")
+                }
+            }
+        }.start()
+    }
+
+    private fun mcqKey(mcq: Mcq): String =
+        (mcq.q + "|" + mcq.options.joinToString("|"))
+            .lowercase().replace(Regex("\\s+"), " ").hashCode().toString()
+
+    private fun showTraining(questions: List<Mcq>, expected: Int = questions.size) {
         var index = 0
-        var score = 0
-        var answered = false
+        val answers = mutableMapOf<Int, Int>()
+        // Flagged = user says the key is wrong; never counted.
+        val flagged = questions.indices.filter {
+            prefs.getStringSet("mcq_flagged", emptySet())
+                ?.contains(mcqKey(questions[it])) == true
+        }.toMutableSet()
+        var showExplain = false
         lateinit var render: () -> Unit
+        fun score(): Int = answers.count { (i, choice) ->
+            i !in flagged && choice == questions[i].answer }
+        fun counted(): Int = questions.indices.count {
+            it !in flagged && answers.containsKey(it) }
         render = {
             val col = column()
             col.addView(backTitle("Training") { showTab(1) })
+            if (expected > questions.size)
+                col.addView(hint(L.t(
+                    "Read ${questions.size} of $expected questions")))
             if (index >= questions.size) {
-                col.addView(title(L.t("Score") +
-                    "  $score / ${questions.size}"))
+                val total = questions.size - flagged.size
+                col.addView(title(L.t("Score") + "  ${score()} / $total"))
+                if (flagged.isNotEmpty())
+                    col.addView(hint(L.t("Flagged - not counted") +
+                        ": ${flagged.size}"))
                 col.addView(cardView("Training",
-                    "MCQ file, one question at a time", "✓") {
-                    showTab(1)
+                    "MCQ file, one question at a time", "↻") {
+                    index = 0; answers.clear(); showExplain = false; render()
                 })
+                col.addView(cardView("Done", "", "✓") { showTab(1) })
             } else {
                 val mcq = questions[index]
-                col.addView(hint("${index + 1} / ${questions.size}" +
-                    "   ·   " + L.t("Score") + " $score"))
+                val chosen = answers[index]
+                col.addView(hint("${index + 1} / ${questions.size}"))
                 col.addView(TextView(this).apply {
                     text = mcq.q; textSize = 19f
                     typeface = Typeface.DEFAULT_BOLD
@@ -1709,25 +1862,69 @@ class MainActivity : Activity() {
                     setPaddingRelative(0, dp(10), 0, dp(14))
                 })
                 mcq.options.forEachIndexed { i, opt ->
-                    col.addView(cardView(
-                        "${'A' + i})  $opt", "", "") {
-                        if (!answered) {
-                            answered = true
-                            if (i == mcq.answer) score++
-                            render()
+                    val optCard = cardView("${'A' + i})  $opt", "", null,
+                        chevron = false) {
+                        if (chosen == null) {
+                            answers[index] = i; showExplain = false; render()
                         }
-                    })
+                    }
+                    if (chosen != null && (i == mcq.answer || i == chosen)) {
+                        val good = i == mcq.answer
+                        optCard.background = GradientDrawable().apply {
+                            cornerRadius = dp(18).toFloat()
+                            setColor(blend(card, if (good)
+                                Color.rgb(46, 160, 67) else
+                                Color.rgb(200, 60, 60), 0.35f))
+                            setStroke(dp(1), if (good)
+                                Color.rgb(46, 160, 67) else
+                                Color.rgb(200, 60, 60))
+                        }
+                    }
+                    col.addView(optCard)
                 }
-                if (answered) {
-                    col.addView(hint(
-                        if (questions[index].answer >= 0)
-                            L.t("Correct") + ": " +
-                                "${'A' + mcq.answer}) " +
-                                mcq.options[mcq.answer]
-                        else ""))
-                    col.addView(chip(L.t("Next") + " ›", true) {
-                        index++; answered = false; render()
+                if (chosen != null) {
+                    val good = chosen == mcq.answer
+                    col.addView(TextView(this).apply {
+                        text = L.t(if (good) "Correct" else "Wrong")
+                        textSize = 20f; typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(if (good) Color.rgb(46, 160, 67)
+                            else Color.rgb(220, 80, 80))
+                        setPaddingRelative(0, dp(8), 0, dp(10))
                     })
+                    if (index in flagged)
+                        col.addView(hint(L.t("Flagged - not counted")))
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                    }
+                    if (mcq.explanation.isNotBlank())
+                        row.addView(chip(L.t("Explain"), showExplain) {
+                            showExplain = !showExplain; render()
+                        })
+                    if (index !in flagged)
+                        row.addView(chip(L.t("This answer is correct"),
+                            false, outline = true) {
+                            flagged.add(index)
+                            val saved = (prefs.getStringSet(
+                                "mcq_flagged", emptySet()) ?: emptySet())
+                                .toMutableSet()
+                            saved.add(mcqKey(mcq))
+                            prefs.edit().putStringSet("mcq_flagged", saved)
+                                .apply()
+                            render()
+                        })
+                    row.addView(chip(L.t("Next") + " ›", true) {
+                        index++; showExplain = false; render()
+                    })
+                    col.addView(row)
+                    if (showExplain && mcq.explanation.isNotBlank())
+                        col.addView(TextView(this).apply {
+                            text = mcq.explanation; textSize = 15f
+                            setTextColor(textMain)
+                            background = rounded(card, dp(16))
+                            setPaddingRelative(dp(16), dp(14), dp(16), dp(14))
+                            layoutParams = LinearLayout.LayoutParams(
+                                MATCH, WRAP).apply { topMargin = dp(12) }
+                        })
                 }
             }
             showOverlay(scroll(col)) { showTab(1) }
@@ -1767,21 +1964,7 @@ class MainActivity : Activity() {
         col.addView(sectionLabel("Training"))
         col.addView(cardView("Training",
             "MCQ file, one question at a time", "✓") {
-            pickTextFile { uri ->
-                Thread {
-                    val text = try {
-                        contentResolver.openInputStream(uri)?.use {
-                            it.readBytes().toString(Charsets.UTF_8)
-                        } ?: ""
-                    } catch (e: Exception) { "" }
-                    val qs = parseMcq(text)
-                    runOnUiThread {
-                        if (qs.isEmpty())
-                            toast("No questions found in this file")
-                        else showTraining(qs)
-                    }
-                }.start()
-            }
+            pickTextFile { uri -> loadMcq(uri) }
         })
         col.addView(sectionLabel("Code"))
         col.addView(cardView("HTML editor", "Write HTML, preview below", "⌨") {
@@ -1820,6 +2003,12 @@ class MainActivity : Activity() {
             }
             startActivityForResult(intent, REQ_BACKUP_IMPORT)
         })
+        for ((missingUri, missingName) in backupMissing()) {
+            col.addView(cardView(missingName,
+                "not in backup · Choose file to relink", "⚠") {
+                relinkMissing(missingUri, missingName)
+            })
+        }
         col.addView(sectionLabel("Coming later"))
         for ((name, desc) in TOOLS) {
             col.addView(cardView(name, desc) {
@@ -2807,6 +2996,7 @@ class MainActivity : Activity() {
                     "↔  " + fitLabel,
                     "⇅  " + scrollLabel,
                     "⛶  " + L.t("Full screen"),
+                    "✓  " + L.t("Training"),
                     "✕  " + L.t("Close"))) { _, which ->
                     when (which) {
                         0 -> gotoPage(pdfPage - 1)
@@ -2826,7 +3016,8 @@ class MainActivity : Activity() {
                             highlightView?.invalidate()
                         }
                         5 -> toggleChrome()
-                        6 -> closePdfToFiles()
+                        6 -> pdfUri?.let { loadMcq(it) }
+                        7 -> closePdfToFiles()
                     }
                 }.show()
         })
@@ -3567,6 +3758,7 @@ class MainActivity : Activity() {
             .put("exportedAt", System.currentTimeMillis())
             .put("appVersion", UpdateChecker.currentVersion(this))
             .put("prefs", prefsJson)
+            .put("externalFiles", externalFilesJson())
         java.util.zip.ZipOutputStream(
             java.io.BufferedOutputStream(out)).use { zip ->
             zip.putNextEntry(java.util.zip.ZipEntry("orbit-backup.json"))
@@ -3606,6 +3798,110 @@ class MainActivity : Activity() {
                 }.start()
             }
             .show()
+    }
+
+    /** External files (recent PDFs outside Orbit storage) are NOT
+     *  copied into the zip - only listed, so import can mark the
+     *  ones it cannot read as missing for relinking. */
+    private fun externalFilesJson(): JSONArray {
+        val out = JSONArray()
+        val seen = mutableSetOf<String>()
+        try {
+            val arr = JSONArray(prefs.getString("recent_files", "[]")
+                ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uri = o.optString("uri")
+                if (uri.isEmpty() || uri.startsWith(
+                        "content://app.orbit.shared/")) continue
+                if (!seen.add(uri)) continue
+                out.put(JSONObject().put("uri", uri)
+                    .put("name", o.optString("name")
+                        .ifEmpty { displayName(Uri.parse(uri)) }))
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    private fun backupMissing(): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
+        try {
+            val arr = JSONArray(prefs.getString("backup_missing", "[]")
+                ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(o.optString("uri") to o.optString("name"))
+            }
+        } catch (e: Exception) {}
+        return out
+    }
+
+    private fun isReadable(uri: Uri): Boolean = try {
+        contentResolver.openFileDescriptor(uri, "r")?.use { true }
+            ?: false
+    } catch (e: Exception) { false }
+
+    private fun relinkMissing(oldUri: String, name: String) {
+        AlertDialog.Builder(this)
+            .setTitle(L.iso(name))
+            .setMessage(L.t("This file was not in the backup. " +
+                "Choose it on this device to relink its notes, " +
+                "highlights and place."))
+            .setNegativeButton(L.t("Cancel"), null)
+            .setPositiveButton(L.t("Choose file")) { _, _ ->
+                pickPdfs(multiple = false) { uris ->
+                    uris.firstOrNull()?.let { newUri ->
+                        remapFileData(Uri.parse(oldUri), newUri)
+                        toast("File relinked")
+                        openPdf(newUri)
+                    }
+                }
+            }
+            .show()
+    }
+
+    /** Move every per-file record (highlights, texts, page notes,
+     *  resume page/place, image zoom, video position) and every
+     *  stored reference from the old URI to the relinked file. */
+    private fun remapFileData(oldUri: Uri, newUri: Uri) {
+        val oldSuffix = highlightKey(oldUri).removePrefix("hl_")
+        val newSuffix = highlightKey(newUri).removePrefix("hl_")
+        val editor = prefs.edit()
+        if (oldSuffix != newSuffix) {
+            val keyMap = listOf(
+                "hl_" to "", "txt_hl_" to "", "resume_hl_" to "",
+                "imgzoom_hl_" to "", "vidpos_hl_" to "",
+                "pdfnotes_" to "", "place_hl_" to "_z",
+                "place_hl_" to "_x", "place_hl_" to "_y")
+            for ((prefix, tail) in keyMap) {
+                val oldKey = prefix + oldSuffix + tail
+                val newKey = prefix + newSuffix + tail
+                val v = prefs.all[oldKey]
+                when (v) {
+                    is String -> editor.putString(newKey, v)
+                    is Int -> editor.putInt(newKey, v)
+                    is Long -> editor.putLong(newKey, v)
+                    is Float -> editor.putFloat(newKey, v)
+                    is Boolean -> editor.putBoolean(newKey, v)
+                    else -> {}
+                }
+                if (v != null) editor.remove(oldKey)
+            }
+        }
+        // Stored references inside JSON values (recent, notes).
+        for (key in listOf("recent_files", "notes_standalone")) {
+            val v = prefs.getString(key, null) ?: continue
+            if (v.contains(oldUri.toString()))
+                editor.putString(key,
+                    v.replace(oldUri.toString(), newUri.toString()))
+        }
+        val missing = JSONArray()
+        for ((uri, name) in backupMissing())
+            if (uri != oldUri.toString())
+                missing.put(JSONObject().put("uri", uri)
+                    .put("name", name))
+        editor.putString("backup_missing", missing.toString())
+        editor.commit()
     }
 
     private fun readBackup(uri: Uri) {
@@ -3670,6 +3966,22 @@ class MainActivity : Activity() {
                 }
                 if (!editor.commit())
                     throw IllegalStateException("prefs commit failed")
+                // External PDFs were not in the zip: mark every one
+                // this device cannot read as missing for relinking.
+                val external = root.optJSONArray("externalFiles")
+                    ?: externalFilesJson()
+                val missing = JSONArray()
+                for (i in 0 until external.length()) {
+                    val o = external.optJSONObject(i) ?: continue
+                    val fileUri = o.optString("uri")
+                    if (fileUri.isEmpty() || fileUri.startsWith(
+                            "content://app.orbit.shared/")) continue
+                    if (!isReadable(Uri.parse(fileUri)))
+                        missing.put(JSONObject().put("uri", fileUri)
+                            .put("name", o.optString("name")))
+                }
+                prefs.edit().putString("backup_missing",
+                    missing.toString()).commit()
             }
         } finally {
             tmp.delete()
@@ -3704,7 +4016,7 @@ class MainActivity : Activity() {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES,
-                arrayOf("text/plain", "application/json", "text/markdown"))
+                arrayOf("text/plain", "application/json", "text/markdown", "application/pdf"))
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         startActivityForResult(intent, REQ_PDFS)
