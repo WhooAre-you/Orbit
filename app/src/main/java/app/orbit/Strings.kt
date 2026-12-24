@@ -240,8 +240,8 @@ object L {
         "Blank page" to "صفحة فاضية", "Image page" to "صفحة صورة",
         "Save copy with highlights" to "احفظ نسخة بالتعليمات",
         "Clear highlights on this page" to "امسح تعليمات الصفحة دي",
-        "Pinch or double-tap to zoom · swipe for pages · edits save as a new PDF, original untouched."
-            to "قرّب صوابعك أو دوس مرتين للتكبير · اسحب للصفحات · التعديلات بتتحفظ PDF جديد والأصلي زي ما هو.",
+        "Pinch or double-tap to zoom · scroll for pages · edits save as a new PDF, original untouched."
+            to "قرّب صوابعك أو دوس مرتين للتكبير · مرّر للصفحات · التعديلات بتتحفظ PDF جديد والأصلي زي ما هو.",
         "Could not open this PDF" to "مقدرتش أفتح الـPDF ده",
         "This PDF has only one page" to "الـPDF ده صفحة واحدة بس",
         "Saving PDF…" to "بيحفظ الـPDF…",
@@ -403,7 +403,7 @@ object L {
 "Edit PDF" to "تعديل PDF", "Draw" to "رسم",
 "Text" to "نص", "Selection" to "تحديد", "Pen" to "قلم",
 "Marker" to "قلم تحديد", "Eraser" to "ممحاة",
-"Fit width" to "ملء العرض", "Fit page" to "ملء الصفحة",
+"Fit width" to "ملء العرض", "Fit page" to "ملء الصفحة", "Continuous scroll" to "تمرير متواصل",
 "Previous page" to "الصفحة السابقة", "Next page" to "الصفحة التالية", "Go to page" to "الذهاب لصفحة", "Go" to "اذهب", "Full screen" to "ملء الشاشة",
 "Write freely…" to "اكتب بحرية…", "Title" to "العنوان",
 "Add text" to "ضيف نص", "Clear drawing" to "امسح الرسم",

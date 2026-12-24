@@ -158,6 +158,8 @@ class MainActivity : Activity() {
     private var pdfUri: Uri? = null
     private var pdfPage = 0
     private var pdfBitmap: Bitmap? = null
+    private var pdfPrevBitmap: Bitmap? = null
+    private var pdfNextBitmap: Bitmap? = null
     private var regionBitmap: Bitmap? = null
     private var highlightMode = false
     // none | highlight | selection | text | pen | marker | eraser
@@ -2594,6 +2596,8 @@ class MainActivity : Activity() {
             pdfRenderer = null; pdfFd = null; pdfUri = null
         }
         pdfBitmap?.recycle(); pdfBitmap = null
+        pdfPrevBitmap?.recycle(); pdfPrevBitmap = null
+        pdfNextBitmap?.recycle(); pdfNextBitmap = null
         regionBitmap?.recycle(); regionBitmap = null
         highlightView = null; pdfPageLabel = null
     }
@@ -2770,12 +2774,16 @@ class MainActivity : Activity() {
         top.addView(chip("⋯", false) {
             val fitLabel = L.t(if (prefs.getBoolean("pdf_fit_width", false))
                 "Fit page" else "Fit width")
+            val continuous = prefs.getBoolean("pdf_continuous", true)
+            val scrollLabel = (if (continuous) "● " else "") +
+                L.t("Continuous scroll")
             AlertDialog.Builder(this, R.style.OrbitDialog)
                 .setItems(arrayOf(
                     "‹  " + L.t("Previous page"),
                     "›  " + L.t("Next page"),
                     "#  " + L.t("Go to page") + "…",
                     "↔  " + fitLabel,
+                    "⇅  " + scrollLabel,
                     "⛶  " + L.t("Full screen"),
                     "✕  " + L.t("Close"))) { _, which ->
                     when (which) {
@@ -2788,8 +2796,15 @@ class MainActivity : Activity() {
                             highlightView?.fitWidth = now
                             highlightView?.invalidate()
                         }
-                        4 -> toggleChrome()
-                        5 -> closePdfToFiles()
+                        4 -> {
+                            val now = !prefs.getBoolean("pdf_continuous", true)
+                            prefs.edit().putBoolean("pdf_continuous", now).apply()
+                            highlightView?.continuous = now
+                            if (!now) highlightView?.snapContinuous()
+                            highlightView?.invalidate()
+                        }
+                        5 -> toggleChrome()
+                        6 -> closePdfToFiles()
                     }
                 }.show()
         })
@@ -2797,8 +2812,14 @@ class MainActivity : Activity() {
 
         val hv = HighlightView(this)
         hv.fitWidth = prefs.getBoolean("pdf_fit_width", false)
+        hv.continuous = prefs.getBoolean("pdf_continuous", true)
         highlightView = hv
         hv.onSwipePage = { delta -> gotoPage(pdfPage + delta) }
+        hv.onContinuousPage = { delta ->
+            val renderer = pdfRenderer
+            if (renderer == null || pdfPage + delta !in 0 until renderer.pageCount) false
+            else { gotoPage(pdfPage + delta, keepTransform = true); true }
+        }
         hv.onZoomSettled = { zoom ->
             savePdfPlace()
             tickerHandler.removeCallbacksAndMessages("zoomRender")
@@ -2884,6 +2905,7 @@ class MainActivity : Activity() {
         }
         fun setMode(mode: String) {
             annotationMode = if (annotationMode == mode) "none" else mode
+            if (annotationMode != "none") hv.snapContinuous()
             highlightMode = annotationMode in
                 setOf("highlight", "selection", "pen", "marker")
             refreshGroupBtns()
@@ -2996,7 +3018,7 @@ class MainActivity : Activity() {
         }
         hv.onTap = { if (!chromeVisible) toggleChrome() }
         if (!prefs.getBoolean("pdf_hint_seen", false)) {
-            root.addView(hint("Pinch or double-tap to zoom · swipe for pages · edits save as a new PDF, original untouched."))
+            root.addView(hint("Pinch or double-tap to zoom · scroll for pages · edits save as a new PDF, original untouched."))
             prefs.edit().putBoolean("pdf_hint_seen", true).apply()
         }
 
@@ -3123,6 +3145,33 @@ class MainActivity : Activity() {
         pdfBitmap = bmp
         highlightView?.setPage(bmp, pw, ph, keepTransform)
         if (old != null && old !== bmp) old.recycle()
+        // Neighbour pages at screen width so continuous scroll can
+        // draw the page above/below while crossing the boundary.
+        fun neighbour(index: Int): Triple<Bitmap, Int, Int>? {
+            if (index !in 0 until renderer.pageCount) return null
+            val np = renderer.openPage(index)
+            val nw = np.width; val nh = np.height
+            var tw = max(1, screenW)
+            var th = max(1, (tw.toFloat() * nh / nw).toInt())
+            if (tw.toFloat() * th > 2_500_000f) {
+                val shrink = kotlin.math.sqrt(2_500_000f / (tw.toFloat() * th))
+                tw = max(1, (tw * shrink).toInt()); th = max(1, (th * shrink).toInt())
+            }
+            val nb = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
+            nb.eraseColor(Color.WHITE)
+            np.render(nb, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            np.close()
+            return Triple(nb, nw, nh)
+        }
+        val prev = neighbour(pdfPage - 1)
+        val next = neighbour(pdfPage + 1)
+        val oldPrev = pdfPrevBitmap; val oldNext = pdfNextBitmap
+        pdfPrevBitmap = prev?.first; pdfNextBitmap = next?.first
+        highlightView?.setNeighbours(
+            prev?.first, prev?.second ?: pw, prev?.third ?: ph, pdfPage - 1,
+            next?.first, next?.second ?: pw, next?.third ?: ph, pdfPage + 1)
+        if (oldPrev != null && oldPrev !== pdfPrevBitmap) oldPrev.recycle()
+        if (oldNext != null && oldNext !== pdfNextBitmap) oldNext.recycle()
         pdfPageLabel?.text = "${pdfPage + 1} / ${renderer.pageCount}"
         pdfUri?.let { prefs.edit()
             .putInt("resume_" + highlightKey(it), pdfPage).apply() }
@@ -6284,6 +6333,71 @@ class MainActivity : Activity() {
         private var lastFocusX = 0f
         private var lastFocusY = 0f
         var onSwipePage: ((Int) -> Unit)? = null
+        var onContinuousPage: ((Int) -> Boolean)? = null
+        var continuous = true
+        private var scrollY = 0f
+        private var prevBmp: Bitmap? = null
+        private var nextBmp: Bitmap? = null
+        private var prevPageW = 1f; private var prevPageH = 1f
+        private var nextPageW = 1f; private var nextPageH = 1f
+        private var prevIndex = -1; private var nextIndex = -1
+        private var flingVel = 0f
+        private var flingLast = 0L
+        fun setNeighbours(pb: Bitmap?, pw: Int, ph: Int, pi: Int,
+                          nb: Bitmap?, nw: Int, nh: Int, ni: Int) {
+            prevBmp = pb; prevPageW = pw.toFloat(); prevPageH = ph.toFloat(); prevIndex = pi
+            nextBmp = nb; nextPageW = nw.toFloat(); nextPageH = nh.toFloat(); nextIndex = ni
+            invalidate()
+        }
+        fun snapContinuous() { scrollY = 0f; flingVel = 0f; invalidate() }
+        private val pageGap get() = dp(14).toFloat()
+        private fun neighbourH(ph: Float, pw: Float) = pagePxW() * ph / pw
+        /** Move the continuous stack by dy pixels (finger direction).
+         *  Crossing half a page makes the neighbour the current page
+         *  and keeps the residual offset, so motion never jumps. */
+        private fun scrollContinuous(dy: Float) {
+            if (!continuous || zoom > 1.05f) return
+            scrollY += dy
+            val h = pagePxH()
+            val base = if (h <= height - 2 * pad) (height - h) / 2 else pad
+            val top = base + scrollY
+            if (nextBmp != null && top + h < height / 2f) {
+                val residual = top + h + pageGap - base
+                if (onContinuousPage?.invoke(1) == true) {
+                    scrollY = residual; invalidate(); return
+                }
+            }
+            if (prevBmp != null && top > height / 2f) {
+                val ph = neighbourH(prevPageH, prevPageW)
+                val residual = top - ph - pageGap - base
+                if (onContinuousPage?.invoke(-1) == true) {
+                    scrollY = residual; invalidate(); return
+                }
+            }
+            val minScroll = if (nextBmp != null) -(h + pageGap)
+                            else -dp(72).toFloat()
+            val maxScroll = if (prevBmp != null)
+                neighbourH(prevPageH, prevPageW) + pageGap
+                else dp(72).toFloat()
+            scrollY = scrollY.coerceIn(minScroll, maxScroll)
+            invalidate()
+        }
+        private fun startFling(velY: Float) {
+            if (!continuous || zoom > 1.05f || kotlin.math.abs(velY) < 500f) return
+            flingVel = velY.coerceIn(-6000f, 6000f)
+            flingLast = android.os.SystemClock.uptimeMillis()
+            postOnAnimation(object : Runnable {
+                override fun run() {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val dt = (now - flingLast).coerceIn(1L, 50L) / 1000f
+                    flingLast = now
+                    scrollContinuous(flingVel * dt)
+                    flingVel *= kotlin.math.exp(-2.6f * dt)
+                    if (kotlin.math.abs(flingVel) > 60f) postOnAnimation(this)
+                    else { flingVel = 0f; onPanSettled?.invoke() }
+                }
+            })
+        }
         var onZoomSettled: ((Float) -> Unit)? = null
         var onPanSettled: (() -> Unit)? = null
         var onEdgeClose: (() -> Unit)? = null
@@ -6358,6 +6472,14 @@ class MainActivity : Activity() {
             })
         private val gestures = GestureDetector(context,
             object : GestureDetector.SimpleOnGestureListener() {
+                override fun onFling(e1: MotionEvent?, e2: MotionEvent,
+                                     velocityX: Float, velocityY: Float): Boolean {
+                    if (annotationMode == "none" && continuous &&
+                            zoom <= 1.05f &&
+                            kotlin.math.abs(velocityY) > kotlin.math.abs(velocityX))
+                        startFling(velocityY)
+                    return true
+                }
                 override fun onDoubleTap(e: MotionEvent): Boolean {
                     if (annotationMode == "text") return true
                     zoomAbout(e.x, e.y, if (zoom > 1.05f) 1f else 2.5f)
@@ -6391,7 +6513,7 @@ class MainActivity : Activity() {
         private fun originY(): Float {
             val h = pagePxH() * zoom
             val base = if (h <= height - 2 * pad) (height - h) / 2 else pad
-            return base + panY
+            return base + panY + if (continuous && zoom <= 1.05f) scrollY else 0f
         }
 
         private fun clampPan() {
@@ -6405,6 +6527,7 @@ class MainActivity : Activity() {
         /** Zoom keeping the page point under (fx, fy) fixed on screen. */
         private fun zoomAbout(fx: Float, fy: Float, newZoom: Float) {
             val clamped = newZoom.coerceIn(1f, 5f)
+            if (clamped > 1.05f && scrollY != 0f) { panY += scrollY; scrollY = 0f }
             val nx = (fx - originX()) / (pagePxW() * zoom)
             val ny = (fy - originY()) / (pagePxH() * zoom)
             zoom = clamped
@@ -6420,34 +6543,53 @@ class MainActivity : Activity() {
             val bmp = bitmap?.takeIf { !it.isRecycled } ?: return
             val w = pagePxW() * zoom; val h = pagePxH() * zoom
             val ox = originX(); val oy = originY()
+            if (continuous && zoom <= 1.05f) {
+                prevBmp?.takeIf { !it.isRecycled }?.let { pb ->
+                    val ph = neighbourH(prevPageH, prevPageW)
+                    drawOnePage(canvas, pb, prevIndex, ox, oy - ph - pageGap, w, ph, false)
+                }
+                nextBmp?.takeIf { !it.isRecycled }?.let { nb ->
+                    val nh = neighbourH(nextPageH, nextPageW)
+                    drawOnePage(canvas, nb, nextIndex, ox, oy + h + pageGap, w, nh, false)
+                }
+            }
+            drawOnePage(canvas, bmp, pdfPage, ox, oy, w, h, true)
+        }
+
+        private fun drawOnePage(canvas: Canvas, bmp: Bitmap, pageIndex: Int,
+                                ox: Float, oy: Float, w: Float, h: Float,
+                                isCurrent: Boolean) {
+            if (oy + h < 0f || oy > height) return
             val rect = RectF(ox, oy, ox + w, oy + h)
             canvas.drawRoundRect(RectF(ox, oy + dp(3), ox + w, oy + h + dp(3)),
                 dp(4).toFloat(), dp(4).toFloat(), shadowPaint)
             canvas.drawRect(rect, pageBgPaint)
             canvas.drawBitmap(bmp, null, rect, bmpPaint)
-            val rb = regionBmp; val rn = regionNorm
-            if (rb != null && rn != null && !rb.isRecycled) {
-                canvas.drawBitmap(rb, null, RectF(
-                    ox + rn.left * w, oy + rn.top * h,
-                    ox + rn.right * w, oy + rn.bottom * h), bmpPaint)
+            if (isCurrent) {
+                val rb = regionBmp; val rn = regionNorm
+                if (rb != null && rn != null && !rb.isRecycled) {
+                    canvas.drawBitmap(rb, null, RectF(
+                        ox + rn.left * w, oy + rn.top * h,
+                        ox + rn.right * w, oy + rn.bottom * h), bmpPaint)
+                }
             }
             val sr = pdfSearchRect
-            if (sr != null && pdfSearchPage == pdfPage) {
+            if (sr != null && pdfSearchPage == pageIndex) {
                 canvas.drawRect(RectF(ox + sr.left * w, oy + sr.top * h,
                     ox + sr.right * w, oy + sr.bottom * h),
                     Paint().apply { color = Color.argb(110, 250, 204, 21) })
             }
             canvas.save()
             canvas.translate(ox, oy)
-            var strokes = highlights[pdfPage]?.toMutableList() ?: mutableListOf()
-            if (wordSelectionActive()) {
+            var strokes = highlights[pageIndex]?.toMutableList() ?: mutableListOf()
+            if (isCurrent && wordSelectionActive()) {
                 val idx = strokes.indexOfLast { it.firstOrNull() == -4f }
                 if (idx >= 0) strokes.removeAt(idx)
             }
-            currentStroke?.let { strokes.add(it) }
+            if (isCurrent) currentStroke?.let { strokes.add(it) }
             drawStrokes(canvas, strokes, w, h)
-            if (wordSelectionActive()) drawWordSelection(canvas, w, h)
-            pdfTexts[pdfPage]?.let { drawPdfTexts(canvas, it, w, h) }
+            if (isCurrent && wordSelectionActive()) drawWordSelection(canvas, w, h)
+            pdfTexts[pageIndex]?.let { drawPdfTexts(canvas, it, w, h) }
             canvas.restore()
         }
 
@@ -6502,7 +6644,8 @@ class MainActivity : Activity() {
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val annotating = annotationMode != "none"
             parent?.requestDisallowInterceptTouchEvent(
-                annotating || zoom > 1.05f || pagePxH() * zoom > height)
+                annotating || continuous || zoom > 1.05f ||
+                pagePxH() * zoom > height)
             // Pinch zoom / two-finger pan work even while a tool
             // (highlight, pen, selection…) is active: one finger
             // draws, two fingers move the page.
@@ -6534,6 +6677,7 @@ class MainActivity : Activity() {
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    flingVel = 0f
                     lastX = event.x; lastY = event.y
                     downX = event.x; downY = event.y
                     draggingHandle = if (annotationMode == "selection")
@@ -6590,9 +6734,18 @@ class MainActivity : Activity() {
                         eraseAt(nx, ny)
                     } else if (annotationMode == "none" &&
                             event.pointerCount == 1 && !scaler.isInProgress) {
-                        panX += event.x - lastX; panY += event.y - lastY
+                        if (continuous && zoom <= 1.05f) {
+                            // Vertical drag flows into the next page;
+                            // horizontal drag still pans a wide page.
+                            if (kotlin.math.abs(event.y - lastY) >=
+                                    kotlin.math.abs(event.x - lastX))
+                                scrollContinuous(event.y - lastY)
+                            else { panX += event.x - lastX; clampPan(); invalidate() }
+                        } else {
+                            panX += event.x - lastX; panY += event.y - lastY
+                            clampPan(); invalidate()
+                        }
                         lastX = event.x; lastY = event.y
-                        clampPan(); invalidate()
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -6634,7 +6787,7 @@ class MainActivity : Activity() {
                             fromStartEdge && inward &&
                                 kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f ->
                                 onEdgeClose?.invoke()
-                            kotlin.math.abs(dx) > dp(70) &&
+                            !continuous && kotlin.math.abs(dx) > dp(70) &&
                                 kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f ->
                                 onSwipePage?.invoke(if (dx < 0) 1 else -1)
                             kotlin.math.abs(dx) < dp(12) &&

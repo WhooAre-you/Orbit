@@ -281,3 +281,16 @@ tour taps. Long tours run while Ali sleeps.
 - All same signing cert. Test files dummy generated text only.
 
 - v0.5.18: word-level selection handles on PDF text runs; dragging either handle expands/shrinks by whole words and Copy/Solve text updates live (label under reader). Dummy-text proof: screenshot 259 (zoomed, Total line selected, both handles, 1/40).
+
+## v0.5.19 continuous scrolling (2026-12-24)
+- Pages flow vertically: neighbour pages rendered at screen width
+  and drawn above/below with a gap; vertical drag and fling cross
+  page boundaries with residual offset (no jump), page label and
+  resume follow. Horizontal swipe paging off in this mode;
+  ⋯ > Continuous scroll toggles back to page-by-page swipe.
+  Activating a tool snaps to the current page; zoom folds the
+  scroll offset into pan. Annotations/texts/search mark draw on
+  neighbour pages too.
+- Handles proof: 259 (zoomed, Total line, both handles, 1/40),
+  260 after dragging handles (selection expanded to the line
+  above plus Total line, label updated).
