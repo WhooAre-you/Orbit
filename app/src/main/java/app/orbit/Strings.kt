@@ -404,7 +404,7 @@ object L {
 "Text" to "نص", "Selection" to "تحديد", "Pen" to "قلم",
 "Marker" to "قلم تحديد", "Eraser" to "ممحاة",
 "Fit width" to "ملء العرض", "Fit page" to "ملء الصفحة",
-"Previous page" to "الصفحة السابقة", "Next page" to "الصفحة التالية", "Full screen" to "ملء الشاشة",
+"Previous page" to "الصفحة السابقة", "Next page" to "الصفحة التالية", "Go to page" to "الذهاب لصفحة", "Go" to "اذهب", "Full screen" to "ملء الشاشة",
 "Write freely…" to "اكتب بحرية…", "Title" to "العنوان",
 "Add text" to "ضيف نص", "Clear drawing" to "امسح الرسم",
 "Open page: write, draw, insert blocks" to "صفحة مفتوحة: اكتب وارسم وحط بلوكات",

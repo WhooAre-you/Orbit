@@ -2747,6 +2747,8 @@ class MainActivity : Activity() {
             background = rounded(card, dp(12))
             setPaddingRelative(dp(10), dp(7), dp(10), dp(7))
             layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
+            contentDescription = L.t("Go to page")
+            setOnClickListener { showGoToPage() }
         }
         top.addView(pdfPageLabel)
         top.addView(ImageView(this).apply {
@@ -2765,20 +2767,22 @@ class MainActivity : Activity() {
                 .setItems(arrayOf(
                     "‹  " + L.t("Previous page"),
                     "›  " + L.t("Next page"),
+                    "#  " + L.t("Go to page") + "…",
                     "↔  " + fitLabel,
                     "⛶  " + L.t("Full screen"),
                     "✕  " + L.t("Close"))) { _, which ->
                     when (which) {
                         0 -> gotoPage(pdfPage - 1)
                         1 -> gotoPage(pdfPage + 1)
-                        2 -> {
+                        2 -> showGoToPage()
+                        3 -> {
                             val now = !prefs.getBoolean("pdf_fit_width", false)
                             prefs.edit().putBoolean("pdf_fit_width", now).apply()
                             highlightView?.fitWidth = now
                             highlightView?.invalidate()
                         }
-                        3 -> toggleChrome()
-                        4 -> closePdfToFiles()
+                        4 -> toggleChrome()
+                        5 -> closePdfToFiles()
                     }
                 }.show()
         })
@@ -3021,6 +3025,46 @@ class MainActivity : Activity() {
             hv.setRegion(bmp, covered)
             if (old != null && old !== bmp) old.recycle()
         }
+    }
+
+    /** Type a page number and jump straight there (tap the page
+     *  label in the top bar, or ⋯ > Go to page). Out-of-range
+     *  numbers clamp to the first/last page. */
+    private fun showGoToPage() {
+        val renderer = pdfRenderer ?: return
+        val count = renderer.pageCount
+        if (count <= 1) { toast("This PDF has only one page"); return }
+        val input = EditText(this).apply {
+            hint = "1 – $count"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setText((pdfPage + 1).toString())
+            setSelection(text.length)
+            textSize = 20f; gravity = Gravity.CENTER
+            setTextColor(textMain); setHintTextColor(textDim)
+            background = rounded(card, dp(16))
+            setPaddingRelative(dp(16), dp(14), dp(16), dp(14))
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPaddingRelative(dp(20), dp(8), dp(20), dp(4))
+            addView(input)
+        }
+        val dlg = AlertDialog.Builder(this, R.style.OrbitDialog)
+            .setTitle(L.t("Go to page") + "  ·  ${pdfPage + 1} / $count")
+            .setView(box)
+            .setPositiveButton(L.t("Go")) { _, _ ->
+                val n = input.text.toString().trim().toIntOrNull()
+                if (n != null) gotoPage(n - 1)
+            }
+            .setNegativeButton(L.t("Cancel"), null)
+            .show()
+        input.setOnEditorActionListener { _, _, _ ->
+            val n = input.text.toString().trim().toIntOrNull()
+            if (n != null) gotoPage(n - 1)
+            dlg.dismiss(); true
+        }
+        input.requestFocus()
     }
 
     private fun gotoPage(index: Int, zoomForRender: Float = 1f, keepTransform: Boolean = false) {
@@ -6100,6 +6144,9 @@ class MainActivity : Activity() {
         private var downX = 0f
         private var downY = 0f
         private var currentStroke: MutableList<Float>? = null
+        private var multiTouch = false
+        private var lastFocusX = 0f
+        private var lastFocusY = 0f
         var onSwipePage: ((Int) -> Unit)? = null
         var onZoomSettled: ((Float) -> Unit)? = null
         var onPanSettled: (() -> Unit)? = null
@@ -6151,7 +6198,19 @@ class MainActivity : Activity() {
 
         private val scaler = ScaleGestureDetector(context,
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(d: ScaleGestureDetector): Boolean {
+                    // Second finger: stop drawing, start zoom/pan.
+                    currentStroke = null; multiTouch = true
+                    lastFocusX = d.focusX; lastFocusY = d.focusY
+                    invalidate()
+                    return true
+                }
                 override fun onScale(d: ScaleGestureDetector): Boolean {
+                    // Two-finger pan: follow the fingers' centre,
+                    // then pinch-zoom about it.
+                    panX += d.focusX - lastFocusX
+                    panY += d.focusY - lastFocusY
+                    lastFocusX = d.focusX; lastFocusY = d.focusY
                     zoomAbout(d.focusX, d.focusY, zoom * d.scaleFactor)
                     return true
                 }
@@ -6162,7 +6221,7 @@ class MainActivity : Activity() {
         private val gestures = GestureDetector(context,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onDoubleTap(e: MotionEvent): Boolean {
-                    if (highlightMode) return true
+                    if (annotationMode == "text") return true
                     zoomAbout(e.x, e.y, if (zoom > 1.05f) 1f else 2.5f)
                     onZoomSettled?.invoke(zoom)
                     return true
@@ -6257,10 +6316,11 @@ class MainActivity : Activity() {
             val annotating = annotationMode != "none"
             parent?.requestDisallowInterceptTouchEvent(
                 annotating || zoom > 1.05f || pagePxH() * zoom > height)
-            if (!annotating) {
-                scaler.onTouchEvent(event)
-                gestures.onTouchEvent(event)
-            }
+            // Pinch zoom / two-finger pan work even while a tool
+            // (highlight, pen, selection…) is active: one finger
+            // draws, two fingers move the page.
+            scaler.onTouchEvent(event)
+            gestures.onTouchEvent(event)
             fun eraseAt(nx: Float, ny: Float) {
                 var changed = false
                 highlights[pdfPage]?.removeAll { stroke ->
@@ -6301,8 +6361,22 @@ class MainActivity : Activity() {
                         "text" -> onTextTap?.invoke(nx, ny)
                     }
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Second finger cancels the in-progress stroke
+                    // (nothing is saved) and takes over as pan/zoom.
+                    currentStroke = null; multiTouch = true
+                    invalidate()
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    val remain = if (event.actionIndex == 0) 1 else 0
+                    if (remain < event.pointerCount) {
+                        lastX = event.getX(remain); lastY = event.getY(remain)
+                    }
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    if (highlightMode) {
+                    if (multiTouch || event.pointerCount >= 2) {
+                        // pan/zoom handled by the scaler
+                    } else if (highlightMode) {
                         val (nx, ny) = toNormalized(event.x, event.y)
                         if (annotationMode == "selection") {
                             currentStroke?.let {
@@ -6323,7 +6397,12 @@ class MainActivity : Activity() {
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (highlightMode) {
+                    if (multiTouch) {
+                        multiTouch = false; currentStroke = null
+                        if (event.actionMasked == MotionEvent.ACTION_UP &&
+                            zoom > 1.05f) onPanSettled?.invoke()
+                        invalidate()
+                    } else if (highlightMode) {
                         currentStroke?.let { stroke ->
                             if (stroke.size >= 5) {
                                 highlights.getOrPut(pdfPage) { mutableListOf() }
@@ -6553,7 +6632,7 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = true
             isScrollbarFadingEnabled = false
             setHorizontalFadingEdgeEnabled(true)
-            setFadingEdgeLength(dp(28))
+            setFadingEdgeLength(dp(12))
             clipToPadding = false
             setPaddingRelative(0, 0, dp(16), dp(6))
             addView(child, LinearLayout.LayoutParams(WRAP, WRAP))
@@ -6573,7 +6652,24 @@ class MainActivity : Activity() {
                     View.VISIBLE else View.GONE
         }
         scroller.setOnScrollChangeListener { _, _, _, _, _ -> refreshChevron() }
-        scroller.post { refreshChevron() }
+        // Reserve a gutter for the chevron so it never sits on top
+        // of a chip word (e.g. "Calculat" + chevron). The gutter
+        // stays reserved at the end too, so nothing jumps. Checked
+        // on global layout: at post() time the child may not be
+        // measured yet.
+        scroller.viewTreeObserver.addOnGlobalLayoutListener(
+            object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                override fun onGlobalLayout() {
+                    if (child.width > scroller.width &&
+                        (scroller.layoutParams as FrameLayout.LayoutParams)
+                            .marginEnd == 0) {
+                        (scroller.layoutParams as FrameLayout.LayoutParams)
+                            .marginEnd = dp(40)
+                        scroller.requestLayout()
+                    }
+                    refreshChevron()
+                }
+            })
         return FrameLayout(this).apply {
             addView(scroller, FrameLayout.LayoutParams(MATCH, WRAP))
             addView(chevron, FrameLayout.LayoutParams(WRAP, WRAP).apply {
@@ -6679,8 +6775,8 @@ class MainActivity : Activity() {
             setColor(if (outline) Color.TRANSPARENT else if (selected) blend(bg, accent, 0.12f) else card)
             setStroke(dp(1), if (selected) blend(cardStroke, accent, 0.55f) else cardStroke)
         }
-        setPaddingRelative(dp(14), dp(6), dp(14), dp(6))
-        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
+        setPaddingRelative(dp(10), dp(6), dp(10), dp(6))
+        layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(6) }
         setOnClickListener { onClick() }
     }
 

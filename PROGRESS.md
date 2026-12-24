@@ -260,3 +260,22 @@ tour taps. Long tours run while Ali sleeps.
 ## v0.5.14 copy selection (2026-12-24)
 - After a selection drag, Copy/Solve bar appears in reader; Copy extracts text (line breaks kept) to clipboard, toast Copied; also Edit PDF > Copy selection. Solve reuses same extraction.
 - v0.5.14 code 33, 435,235 B, same signing cert.
+
+## v0.5.15-v0.5.17 chip/go-to-page/zoom-with-tool (2026-12-24)
+- v0.5.15 code 34, 435,235 B: chip padding/margins tightened so
+  Calculator fits whole in note toolbar; fading edge narrowed;
+  chevron gutter reserved so chevron never sits over a chip word.
+  Note toolbar screenshot 255 (Calculator whole). Revised gutter
+  on home tools row not yet screenshot-proved.
+- v0.5.16 code 35, 439,331 B: go to page - tap page label or
+  ⋯ > Go to page, numeric input prefilled with current page,
+  out-of-range clamps to first/last, single-page toast.
+  Proof on 40-page dummy still owed (emulator crash-loop).
+- v0.5.17 code 36, 439,331 B: pinch zoom + two-finger pan while
+  a PDF tool is active; scaler always receives events, second
+  finger cancels in-progress stroke, one finger draws/selects,
+  selection mapping accounts for zoom/pan. Proof owed.
+- Solve recapture on current version (Total 12*8, Solve = 96,
+  new top bar visible) still owed: emulator system_server
+  crash-loop under host memory pressure blocked it repeatedly.
+- All same signing cert. Test files dummy generated text only.
