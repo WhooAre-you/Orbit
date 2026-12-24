@@ -1504,7 +1504,8 @@ class MainActivity : Activity() {
                         val size: Long)
         val cands = LinkedHashMap<String, Cand>()
         fun addCand(name: String, uri: Uri, mime: String, size: Long = -1) {
-            val clean = if (name.isBlank() || name == "Shared file")
+            val clean = if (name.isBlank() || name == "Shared file" ||
+                name == "Shared_file" || name == "shared-file")
                 displayName(uri) else name
             if (cands.size < 1000)
                 cands.putIfAbsent(uri.toString(), Cand(clean, uri, mime, size))
@@ -2748,7 +2749,14 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) }
         }
         top.addView(pdfPageLabel)
-        top.addView(chip("⌕", false) { showPdfSearch() })
+        top.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            contentDescription = L.t("Search")
+            background = rounded(card, dp(12))
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(8) }
+            setOnClickListener { showPdfSearch() }
+        })
         lateinit var toggleChrome: () -> Unit
         top.addView(chip("⋯", false) {
             val fitLabel = L.t(if (prefs.getBoolean("pdf_fit_width", false))
@@ -3406,10 +3414,17 @@ class MainActivity : Activity() {
                 arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                 null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
         } catch (e: Exception) {}
-        if (name == "Shared file") {
+        // Copies shared into Orbit are stored under a sanitized name
+        // (noteId-hash-<name>); strip that prefix and never surface the
+        // sanitized placeholder "Shared_file" to the user.
+        name = name.replace(Regex("^\\d+-[0-9a-f]+-"), "")
+        if (name == "Shared file" || name == "Shared_file" ||
+            name == "shared-file") {
             val seg = uri.lastPathSegment?.substringAfterLast('/')
                 ?.let { Uri.decode(it) }
-            if (!seg.isNullOrBlank() && seg.contains('.')) name = seg
+                ?.replace(Regex("^\\d+-[0-9a-f]+-"), "")
+            name = if (!seg.isNullOrBlank() && seg.contains('.') &&
+                seg != "Shared_file") seg else "Shared file"
         }
         return name
     }

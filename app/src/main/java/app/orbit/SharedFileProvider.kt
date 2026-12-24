@@ -41,7 +41,7 @@ class SharedFileProvider : ContentProvider() {
         val cur = MatrixCursor(cols.toTypedArray())
         cur.addRow(cols.map { col ->
             when (col) {
-                OpenableColumns.DISPLAY_NAME -> f.name.replace(Regex("^\\d+-[0-9a-f]+-"), "")
+                OpenableColumns.DISPLAY_NAME -> f.name.replace(Regex("^\\d+-[0-9a-f]+-"), "").let { if (it == "Shared_file" || it == "shared-file") "Shared file" else it }
                 OpenableColumns.SIZE -> f.length()
                 else -> null
             }

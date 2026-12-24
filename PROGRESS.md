@@ -251,3 +251,8 @@ tour taps. Long tours run while Ali sleeps.
 - Top bar: back, title, page, search, ⋯ menu (prev/next, fit width/page, full screen, close). Screenshot 242.
 - Search: Shared file placeholder replaced by real name from URI; duplicate hits removed. Screenshot 247 (orbit-test.pdf, Shared_file).
 - v0.5.12 code 31, 435,163 B, same signing cert.
+
+## v0.5.13 search icon + shared name (2026-12-24)
+- PDF top-bar search is a drawn magnifier vector (ic_search), not the ⌕ glyph.
+- Sanitized placeholder Shared_file/shared-file now displays as "Shared file"; real names preserved, copy prefix stripped.
+- v0.5.13 code 32, 435,235 B, same signing cert.
