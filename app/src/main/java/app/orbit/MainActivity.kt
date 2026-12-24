@@ -1634,9 +1634,12 @@ class MainActivity : Activity() {
 
     // ---------- Training (MCQ file) ----------
     // File format (text, or best-effort from a PDF text layer):
-    //   Q: question
-    //   A) ...  B) ...  C) ...  D) ...
-    //   * B            (also accepted: Answer: B, and legacy /* B)
+    //   Q: question (also Question:, Q1./Q1)/Q 1., numbered
+    //     1./1)/1-/glued 1.What, sequential + 2 choices ahead)
+    //   A) ...  B) ...  C) ...  D) ...  in order, any case,
+    //     also (a) a) a. A: forms, A-E
+    //   * B (also *B, Answer:a, Ans-a, Correct:a, (a) alone,
+    //     Answer: <choice text>, legacy /* B)
     //   E: explanation (also accepted: Explain:/Explanation:)
     // JSON arrays are also accepted. If some Q: blocks cannot be read
     // (missing options/answer), the session says "Read X of Y
@@ -1644,19 +1647,20 @@ class MainActivity : Activity() {
     private data class Mcq(val q: String, val options: List<String>,
                            val answer: Int, val explanation: String = "")
 
-    private data class McqParse(val questions: List<Mcq>, val expected: Int)
+    private data class McqParse(val questions: List<Mcq>, val expected: Int,
+                                val markers: Int = 0,
+                                val firstBadLine: String? = null)
 
     private fun parseMcq(text: String): McqParse {
         val out = mutableListOf<Mcq>()
         val seen = HashSet<String>()
-        var duplicates = 0 // valid but repeated: removed on purpose
+        var duplicates = 0
         fun add(q: String, options: List<String>, answer: Int,
                 explanation: String) {
             val cleanQ = q.trim()
             val cleanOpts = options.map { it.trim() }
             if (cleanQ.isEmpty() || cleanOpts.size < 2 ||
                 answer !in cleanOpts.indices) return
-            // No repeats: same question + options only once.
             val key = (cleanQ + "|" + cleanOpts.joinToString("|"))
                 .lowercase().replace(Regex("\\s+"), " ")
             if (seen.add(key))
@@ -1682,28 +1686,81 @@ class MainActivity : Activity() {
                     add(o.optString("question"), opts, ans,
                         o.optString("explanation"))
                 }
-                return McqParse(out, arr.length() - duplicates)
+                return McqParse(out, arr.length() - duplicates, arr.length())
             } catch (e: Exception) { /* fall through to text */ }
         }
         // Best effort for PDF text where markers share a line.
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
-            .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer:|Ans:|Correct:|/\\*|\\*[ \\t]+[A-Ea-e]\\b))"), "$1\n")
-            .replace(Regex("(?m)(\\S)[ \\t]{2,}(?=[A-E][).]\\s)"), "$1\n")
+            .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer\\s*[-:]|Ans\\s*[-:]|Correct\\s*[-:]|/\\*|\\*[ \\t]*[A-Ea-e]\\b))"), "$1\n")
+            .replace(Regex("(?m)(\\S)[ \\t]{2,}(?=(?:[A-Ea-e][).:]|\\([A-Ea-e]\\))\\s)"), "$1\n")
+        val lines = normalized.lines()
+        // Question: Q:/Question:/س: , Q1./Q1)/Q 1./Q1: , numbered
+        // 1./1)/1- and glued 1.What (letter right after the dot).
+        val qRe = Regex("^(?:Q|Question|س)(?:\\s*(\\d{1,4}))?\\s*[:).]\\s*(.*)$",
+            RegexOption.IGNORE_CASE)
+        val numRe = Regex("^(\\d{1,4})(?:[).]\\s+|-(?=[ \\t])\\s*|[).](?=[A-Za-z\\u0600-\\u06FF]))(.+)$")
+        // Choices A-E, any case, in order: A) (A) A. A: a) (a) a.
+        val optRe = Regex("^(?:\\(([A-Ea-e])\\)|([A-Ea-e])\\s*[).:])\\s*(.+)$")
+        // Keys: *B, * B, /* B, Answer:a, Ans-a, Ans:a, Correct:a,
+        // (a) alone on its line.
+        val markRe = Regex("^(?:/\\*|\\*|Answer|Ans|Correct(?: answer)?)\\s*[-:]?\\s*\\(?([A-Ea-e])\\)?(?:\\b.*)?$",
+            RegexOption.IGNORE_CASE)
+        val parenKeyRe = Regex("^\\(([A-Ea-e])\\)\\s*$")
+        // Key as the choice text itself: Answer: <exact option text>
+        val textKeyRe = Regex("^(?:Answer|Ans|Correct(?: answer)?)\\s*[-:]\\s*(.+)$",
+            RegexOption.IGNORE_CASE)
+        val eRe = Regex("^(?:E|Explanation|Explain|الشرح)\\s*:\\s*(.*)$",
+            RegexOption.IGNORE_CASE)
+        // Safety: a numbered line is a question only if at least two
+        // choice lines follow before the next numbered/Q line, so
+        // numbered steps inside a stem or explanation stay text.
+        fun numberedOk(idx: Int): Boolean {
+            var choices = 0
+            for (j in idx + 1 until lines.size) {
+                val l = lines[j].trim()
+                if (l.isEmpty()) continue
+                if (numRe.containsMatchIn(l) || qRe.containsMatchIn(l))
+                    break
+                if (optRe.containsMatchIn(l)) {
+                    choices++
+                    if (choices >= 2) return true
+                }
+            }
+            return false
+        }
         var q: String? = null
         var opts = linkedMapOf<Char, String>()
         var ansLetter: Char? = null
+        var ansText: String? = null
         var explanation = ""
-        var field = "" // q | opt | e
+        var field = ""
         var lastOpt: Char? = null
-        var expected = 0 // Q: blocks seen, readable or not
+        var expected = 0
+        var markers = 0
+        var firstBadLine: String? = null
+        var qStartLine: String? = null
+        var nextNumber: Int? = null // sequential numbered questions
         fun flush() {
             val letters = opts.keys.sorted()
-            val ans = ansLetter?.let { letters.indexOf(it) } ?: -1
+            var ans = ansLetter?.let { letters.indexOf(it) } ?: -1
+            if (ans < 0 && ansText != null) {
+                val want = ansText!!.trim().lowercase()
+                    .replace(Regex("\\s+"), " ").trim('.', ')')
+                ans = letters.indexOfFirst {
+                    (opts[it] ?: "").trim().lowercase()
+                        .replace(Regex("\\s+"), " ").trim('.', ')') == want
+                }
+            }
             if (q != null) {
                 expected++
+                val before = out.size
                 add(q!!, letters.map { opts[it] ?: "" }, ans, explanation)
+                if (out.size == before && firstBadLine == null &&
+                    !(letters.size >= 2 && ans in letters.indices))
+                    firstBadLine = qStartLine
             }
-            q = null; opts = linkedMapOf(); ansLetter = null
+            q = null; qStartLine = null; opts = linkedMapOf()
+            ansLetter = null; ansText = null
             explanation = ""; field = ""; lastOpt = null
         }
         fun append(cont: String) {
@@ -1713,39 +1770,47 @@ class MainActivity : Activity() {
                 "opt" -> lastOpt?.let { opts[it] = (opts[it] ?: "") + " " + cont }
             }
         }
-        val qRe = Regex("^(?:Q|Question|س)\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
-        val optRe = Regex("^([A-Ea-e])\\s*[).:]\\s+(.*)$")
-        // Answer marker, all forms: "* B", "Answer: B", legacy "/* B".
-        val markRe = Regex("^(?:/\\*|\\*|Answer|Ans|Correct)\\s*:?\\s*\\(?([A-Ea-e])\\)?\\b.*$",
-            RegexOption.IGNORE_CASE)
-        val eRe = Regex("^(?:E|Explanation|Explain|الشرح)\\s*:\\s*(.*)$",
-            RegexOption.IGNORE_CASE)
-        for (raw in normalized.lines()) {
+        for ((idx, raw) in lines.withIndex()) {
             if (raw.isBlank()) continue
             val indented = raw.startsWith("  ") || raw.startsWith("\t")
             val line = raw.trim()
             val qm = if (indented) null else qRe.find(line)
             val em = if (indented) null else eRe.find(line)
-            val mm = if (indented) null else markRe.find(line)
+            val mm = if (indented) null else
+                (markRe.find(line) ?: parenKeyRe.find(line))
+            val tm = if (indented || mm != null) null else textKeyRe.find(line)
             val om = if (indented) null else optRe.find(line)
+            val nm = if (indented) null else numRe.find(line)
+            val num = nm?.groupValues?.get(1)?.toIntOrNull()
+            val numbered = nm != null && num != null &&
+                (nextNumber == null || num == nextNumber ||
+                    (num == 1 && (ansLetter != null || opts.size >= 2))) &&
+                (q == null || ansLetter != null || ansText != null ||
+                    opts.size >= 2) && numberedOk(idx)
             when {
-                qm != null -> { flush(); q = qm.groupValues[1]; field = "q" }
+                qm != null -> { flush(); markers++; q = qm.groupValues[2]
+                    qm.groupValues[1].toIntOrNull()?.let { nextNumber = it + 1 }
+                    qStartLine = line; field = "q" }
+                numbered -> { flush(); markers++; nextNumber = num!! + 1
+                    q = nm!!.groupValues[2].trim()
+                    qStartLine = line; field = "q" }
                 em != null && q != null -> {
                     explanation = em.groupValues[1]; field = "e"
                 }
                 mm != null && q != null -> {
                     ansLetter = mm.groupValues[1].uppercase()[0]; field = ""
                 }
+                tm != null && q != null -> {
+                    ansText = tm.groupValues[1]; field = ""
+                }
                 om != null && q != null && run {
-                    // Options arrive in order A, B, C...; this keeps
-                    // code lines inside a question from becoming options.
-                    val letter = om.groupValues[1].uppercase()[0]
+                    val letter = (om.groupValues[1].ifEmpty {
+                        om.groupValues[2] }).uppercase()[0]
                     letter == 'A' + opts.size || opts.containsKey(letter)
                 } -> {
-                    val letter = om.groupValues[1].uppercase()[0]
-                    var body = om.groupValues[2].trim()
-                    // Inline correct marker: "B) text /*" or "B) * text".
-                    // A lone "*" is option text itself (symbol options).
+                    val letter = (om.groupValues[1].ifEmpty {
+                        om.groupValues[2] }).uppercase()[0]
+                    var body = om.groupValues[3].trim()
                     if (body.length > 1 &&
                         (body.endsWith("/*") || body.endsWith(" *"))) {
                         ansLetter = letter
@@ -1757,10 +1822,11 @@ class MainActivity : Activity() {
                     opts[letter] = body; lastOpt = letter; field = "opt"
                 }
                 q != null -> append(line)
+                firstBadLine == null -> firstBadLine = line
             }
         }
         flush()
-        return McqParse(out, expected - duplicates)
+        return McqParse(out, expected - duplicates, markers, firstBadLine)
     }
 
     /** Rebuild reading lines from PDF text runs (best effort). */
@@ -1793,30 +1859,74 @@ class MainActivity : Activity() {
     private fun loadMcq(uri: Uri) {
         toast("Loading…")
         Thread {
-            var noTextLayer = false
+            var isPdf = false
+            var textChars = 0
             var expected = 0
+            var markers = 0
+            var firstBad: String? = null
+            var error: String? = null
             val qs = try {
                 val bytes = contentResolver.openInputStream(uri)?.use {
                     it.readBytes() } ?: ByteArray(0)
-                val text = if (bytes.size > 4 &&
-                    String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF") {
+                isPdf = bytes.size > 4 &&
+                    String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF"
+                val text = if (isPdf) {
                     val runs = PdfText.extract(bytes)
-                    if (runs.sumOf { it.text.length } < 20)
-                        noTextLayer = true
+                    textChars = runs.sumOf { it.text.length }
                     pdfRunsToText(runs)
                 } else String(bytes, Charsets.UTF_8)
+                if (!isPdf) textChars = text.length
                 val parsed = parseMcq(text)
                 expected = parsed.expected
+                markers = parsed.markers
+                firstBad = parsed.firstBadLine
                 parsed.questions
-            } catch (e: Exception) { emptyList() }
+            } catch (e: Exception) {
+                error = e.javaClass.simpleName; emptyList()
+            }
             runOnUiThread {
-                when {
-                    qs.isNotEmpty() -> showTraining(qs, expected)
-                    expected > 0 -> toast(L.t(
-                        "Read 0 of $expected questions"))
-
-                    noTextLayer -> toast("This file has no text layer")
-                    else -> toast("No questions found in this file")
+                if (qs.isNotEmpty()) showTraining(qs, expected)
+                else {
+                    // Say why, not one toast for every case.
+                    val reason = when {
+                        error != null -> "Could not read the file ($error)"
+                        isPdf && textChars < 20 ->
+                            "The file is images, there is no text"
+                        markers == 0 ->
+                            "No question markers (Q: / Question:) found"
+                        else -> "Questions were seen but none could " +
+                            "be read (options or answer key missing)"
+                    }
+                    val details = buildString {
+                        appendLine("File type: " +
+                            if (isPdf) "PDF" else "Text")
+                        if (isPdf) appendLine(
+                            "Text layer characters: $textChars")
+                        appendLine("Question markers seen: $markers")
+                        appendLine("Questions parsed: ${qs.size}")
+                        appendLine("First unparseable line: " +
+                            (firstBad?.take(120) ?: "—"))
+                        append("Reason: $reason")
+                    }
+                    val dlg = AlertDialog.Builder(this,
+                        R.style.OrbitDialog)
+                        .setTitle("No questions found")
+                        .setMessage(details)
+                        .setPositiveButton("Copy details") { _, _ ->
+                            val cm = getSystemService(
+                                android.content.Context.CLIPBOARD_SERVICE)
+                                as android.content.ClipboardManager
+                            cm.setPrimaryClip(
+                                android.content.ClipData.newPlainText(
+                                    "mcq-details", details))
+                            toast(L.t("Copied"))
+                        }
+                        .setNegativeButton("OK", null)
+                        .show()
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                        ?.setTextColor(textMain)
+                    dlg.getButton(AlertDialog.BUTTON_NEGATIVE)
+                        ?.setTextColor(textMain)
                 }
             }
         }.start()
@@ -3286,13 +3396,21 @@ class MainActivity : Activity() {
     private fun renderVisibleRegion() {
         val renderer = pdfRenderer ?: return
         val hv = highlightView ?: return
-        // Zoom-region re-render is in unrotated page space; while
-        // rotated the 2x full-page bitmap carries the zoom.
-        if (hv.rotationDeg != 0) { hv.clearRegion(); return }
-        val norm = hv.visibleNormRect() ?: return
+        // Region renders in unrotated page space and draws inside
+        // the rotated canvas, so sharp zoom works at any rotation:
+        // take the visible rect inverse-rotated into page space.
+        val disp = hv.visibleNormRect() ?: return
+        val norm = hv.visiblePageNormRect() ?: return
         if (norm.width() <= 0f || norm.height() <= 0f) return
-        val bmpW = min(1440, max(1, hv.width))
-        val bmpH = min(2400, max(1, (bmpW * norm.height() / norm.width()).toInt()))
+        // Bitmap pixels match the screen: at 90/270 the page-space
+        // axes swap against the display axes, so swap the bitmap
+        // dimensions too or one axis would render soft.
+        val dispW = min(1440, max(1, hv.width))
+        val dispH = min(2400, max(1,
+            (dispW * disp.height() / disp.width()).toInt()))
+        val swap = hv.rotationDeg == 90 || hv.rotationDeg == 270
+        val bmpW = if (swap) dispH else dispW
+        val bmpH = if (swap) dispW else dispH
         synchronized(pdfLock) {
             if (pdfRenderer !== renderer) return
             val page = renderer.openPage(pdfPage)
@@ -7180,6 +7298,24 @@ class MainActivity : Activity() {
             val bottom = ((height - originY()) / h).coerceIn(0f, 1f)
             return RectF(left, top, right, bottom)
         }
+        /** Visible rect in unrotated normalized page space: the
+         *  display rect inverse-rotated (same mapping toNormalized
+         *  applies to points), so the zoom region can render and
+         *  draw in page space at any rotation. */
+        fun visiblePageNormRect(): RectF? {
+            val d = visibleNormRect() ?: return null
+            fun inv(dx: Float, dy: Float): Pair<Float, Float> =
+                when (rotationDeg) {
+                    90 -> dy to (1f - dx)
+                    180 -> (1f - dx) to (1f - dy)
+                    270 -> (1f - dy) to dx
+                    else -> dx to dy
+                }
+            val (x1, y1) = inv(d.left, d.top)
+            val (x2, y2) = inv(d.right, d.bottom)
+            return RectF(min(x1, x2), min(y1, y2),
+                         max(x1, x2), max(y1, y2))
+        }
         private val bmpPaint = Paint().apply { isFilterBitmap = true; isAntiAlias = true }
         private val invertFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
             -1f, 0f, 0f, 0f, 255f,
@@ -7318,7 +7454,7 @@ class MainActivity : Activity() {
             if (rotationDeg != 0) canvas.rotate(rotationDeg.toFloat())
             canvas.translate(-w2 / 2f, -h2 / 2f)
             canvas.drawBitmap(bmp, null, RectF(0f, 0f, w2, h2), bmpPaint)
-            if (isCurrent && rotationDeg == 0) {
+            if (isCurrent) {
                 val rb = regionBmp; val rn = regionNorm
                 if (rb != null && rn != null && !rb.isRecycled) {
                     canvas.drawBitmap(rb, null, RectF(

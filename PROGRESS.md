@@ -397,3 +397,19 @@ tour taps. Long tours run overnight.
 - Night thumbnails proof first (v0.5.26, dummy 10-page PDF):
   sheet open at night, thumbnails inverted black with white
   text like the page, page 7 framed (285). Choice: inverted.
+
+## v0.5.28 MCQ parser expansion + load diagnostics (2026-12-24)
+- Questions: Q:/Question:/Arabic marker, Q1./Q1)/Q 1./Q1:, numbered
+  1./1)/1- and glued 1.What. Numbered safety: sequential numbering
+  (restart at 1 allowed after a complete question) and at least two
+  choice lines before the next numbered/Q line.
+- Choices A-E any case in order: A) (A) A. A: a) (a) a.
+- Keys: *B, * B, /* B, Answer:a, Ans-a, Ans:a, Correct:a,
+  (a) alone, Answer: <exact choice text>. Explanation E:/Explain:/
+  Explanation: unchanged. JSON unchanged.
+- Real converted files unchanged: 157 / 172 / 133 parsed.
+- loadMcq failure is a dialog, not toasts: file type, PDF text-layer
+  chars (<20 = images, no text), markers seen, questions parsed,
+  first unparseable line (120 chars), reason, Copy details + OK.
+- Dummy proof: numbered+old file opens 1/3 (287); wrong-layout text
+  dialog (288); image-only PDF dialog (289).
