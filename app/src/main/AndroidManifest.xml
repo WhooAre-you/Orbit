@@ -32,10 +32,9 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/plain" />
-                <data android:mimeType="image/*" />
-                <data android:mimeType="application/pdf" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -44,5 +43,10 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
         </activity>
+        <provider
+            android:name=".SharedFileProvider"
+            android:authorities="app.orbit.shared"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

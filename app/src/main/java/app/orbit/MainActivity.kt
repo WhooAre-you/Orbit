@@ -131,6 +131,12 @@ class MainActivity : Activity() {
     private var pdfSearchRect: RectF? = null
     private var pdfSearchPage = -1
     private var pdfRuns: List<PdfText.Run>? = null
+    private var pdfRestorePlace = true
+    private var pdfResumeZoom = 1f
+    private var pdfResumeCx = 0.5f
+    private var pdfResumeCy = 0.5f
+    private var searchGeneration = 0
+    private val pdfTextCache = HashMap<String, List<PdfText.Run>>()
 
     // Pending SAF flows.
     private var pendingSubjectName: String? = null
@@ -195,43 +201,123 @@ class MainActivity : Activity() {
         handleShareIntent(intent)
     }
 
-    /** Share to Orbit: text/link -> note, PDF -> reader,
-     *  image -> photo note. */
+    /** Share to Orbit: text, link or any file(s) -> a new note,
+     *  opened immediately. Shared files are copied into Orbit's own
+     *  storage so the note keeps working after the sender's grant
+     *  expires; the attachment card in the note opens the file.
+     *  ACTION_VIEW for a PDF (tapping a PDF in a file manager) still
+     *  goes straight to the reader. */
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.action == Intent.ACTION_VIEW) {
+            val uri = intent.data ?: return
+            if ((intent.type ?: "") == "application/pdf" ||
+                uri.toString().endsWith(".pdf", true)) openPdf(uri)
+            return
+        }
         if (intent.action != Intent.ACTION_SEND &&
-            intent.action != Intent.ACTION_VIEW) return
-        val type = intent.type ?: ""
-        val stream: Uri? = if (android.os.Build.VERSION.SDK_INT >= 33)
-            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        else @Suppress("DEPRECATION")
-            intent.getParcelableExtra(Intent.EXTRA_STREAM)
-        val data = intent.data
-        when {
-            type == "application/pdf" && (stream ?: data) != null ->
-                openPdf((stream ?: data)!!)
-            type.startsWith("image/") && stream != null -> {
+            intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val streams = mutableListOf<Uri>()
+        fun addStream(u: Uri?) { if (u != null && u !in streams) streams.add(u) }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            addStream(intent.getParcelableExtra(
+                Intent.EXTRA_STREAM, Uri::class.java))
+            intent.getParcelableArrayListExtra(
+                Intent.EXTRA_STREAM, Uri::class.java)
+                ?.forEach { addStream(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            addStream(intent.getParcelableExtra(Intent.EXTRA_STREAM))
+            @Suppress("DEPRECATION")
+            intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                ?.forEach { addStream(it) }
+        }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) addStream(clip.getItemAt(i).uri)
+        }
+        val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?.trim().orEmpty()
+        val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+            ?.trim().orEmpty()
+        if (streams.isEmpty() && text.isEmpty() && subject.isEmpty()) return
+        val attachments = streams.map { uri ->
+            NoteAttachment(
+                uri = uri.toString(),
+                name = displayName(uri),
+                mime = contentResolver.getType(uri)
+                    ?: intent.type?.takeIf { it != "*/*" } ?: "")
+        }.toMutableList()
+        val firstImage = attachments.firstOrNull {
+            it.mime.startsWith("image/") }
+        val title = when {
+            subject.isNotEmpty() -> subject
+            attachments.size == 1 -> attachments[0].name
+            attachments.isNotEmpty() -> "${attachments.size} " +
+                L.t("shared files")
+            else -> text.lineSequence().firstOrNull { it.isNotBlank() }
+                ?.take(80).orEmpty()
+        }
+        val body = when {
+            text.isNotEmpty() -> text
+            subject.isNotEmpty() && attachments.isEmpty() -> subject
+            else -> ""
+        }
+        val doc = NoteDoc(
+            id = System.currentTimeMillis().toString(),
+            title = title, body = body,
+            imageUri = firstImage?.uri ?: "",
+            attachments = attachments)
+        val list = standaloneNotes()
+        list.add(0, doc); saveStandaloneNotes(list)
+        openStandaloneNote(doc.id)
+        if (attachments.isNotEmpty()) copySharedAttachments(doc.id, streams)
+    }
+
+    /** Copy shared files into filesDir/shared and point the note's
+     *  attachments at the copies (served by SharedFileProvider). */
+    private fun copySharedAttachments(noteId: String, streams: List<Uri>) {
+        Thread {
+            val copied = HashMap<String, String>()
+            for (uri in streams) {
+                try {
+                    val safe = displayName(uri)
+                        .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                        .ifBlank { "shared-file" }
+                    val dir = java.io.File(filesDir, "shared")
+                    dir.mkdirs()
+                    val dest = java.io.File(dir,
+                        "${noteId}-${uri.hashCode().toUInt().toString(16)}-$safe")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        java.io.FileOutputStream(dest).use { input.copyTo(it) }
+                    } ?: continue
+                    copied[uri.toString()] =
+                        "content://app.orbit.shared/" + Uri.encode(dest.name)
+                } catch (e: Exception) { /* keep original URI */ }
+            }
+            if (copied.isEmpty()) return@Thread
+            runOnUiThread {
                 val list = standaloneNotes()
-                val doc = NoteDoc(
-                    id = System.currentTimeMillis().toString(),
-                    imageUri = stream.toString())
-                list.add(0, doc); saveStandaloneNotes(list)
-                openStandaloneNote(doc.id)
-            }
-            else -> {
-                val text = listOfNotNull(
-                    intent.getStringExtra(Intent.EXTRA_SUBJECT),
-                    intent.getStringExtra(Intent.EXTRA_TEXT))
-                    .joinToString("\n").trim()
-                if (text.isNotEmpty()) {
-                    val list = standaloneNotes()
-                    val doc = NoteDoc(
-                        id = System.currentTimeMillis().toString(),
-                        body = text)
-                    list.add(0, doc); saveStandaloneNotes(list)
-                    openStandaloneNote(doc.id)
+                val doc = list.firstOrNull { it.id == noteId }
+                    ?: return@runOnUiThread
+                doc.attachments.forEach { att ->
+                    copied[att.uri]?.let { att.uri = it }
                 }
+                copied[doc.imageUri]?.let { doc.imageUri = it }
+                saveStandaloneNotes(list)
             }
+        }.start()
+    }
+
+    private fun openAttachment(doc: NoteDoc, att: NoteAttachment) {
+        val uri = Uri.parse(att.uri)
+        val back: () -> Unit = if (doc.id.isNotEmpty())
+            ({ openStandaloneNote(doc.id) }) else ({ showNotesList() })
+        when {
+            att.mime == "application/pdf" ||
+                att.name.endsWith(".pdf", true) -> openPdf(uri, back)
+            att.mime.startsWith("image/") -> openImage(uri, att.name, back)
+            att.mime.startsWith("video/") -> openVideo(uri, att.name, back)
+            else -> openExternal(uri, att.mime)
         }
     }
 
@@ -1325,22 +1411,42 @@ class MainActivity : Activity() {
         }
     }
 
-    /** One search over apps, notes, schedule and subjects/folders. */
+    private data class FileHit(
+        val name: String, val sub: String, val uri: Uri,
+        val mime: String, val page: Int = -1, val rect: RectF? = null)
+
+    /** One search over everything: notes, files by name, text inside
+     *  PDFs (tap opens that exact page with the term marked), text
+     *  files, schedule, subjects and apps. File/PDF scanning runs in
+     *  the background and fills its section when done. */
     private fun showUnifiedSearch(q: String) {
+        val generation = ++searchGeneration
         val col = column()
         col.addView(backTitle("Search") { showTab(0) })
         col.addView(hint("\u201C" + q + "\u201D"))
-        val notes = standaloneNotes().filter {
-            it.title.contains(q, true) || it.body.contains(q, true) ||
-            it.blocks.any { b -> b.text.contains(q, true) }
+        fun snippet(text: String): String =
+            text.lines().firstOrNull { it.contains(q, true) }?.trim()
+                ?: text.lines().firstOrNull { it.isNotBlank() }?.trim()
+                ?: ""
+        val notes = standaloneNotes().filter { doc ->
+            doc.title.contains(q, true) || doc.body.contains(q, true) ||
+            doc.blocks.any { it.text.contains(q, true) } ||
+            doc.attachments.any { it.name.contains(q, true) }
         }
         if (notes.isNotEmpty()) {
             col.addView(sectionLabel("Notes"))
             for (doc in notes) col.addView(cardView(
                 doc.title.ifEmpty { L.t("Note") },
-                doc.body.lines().firstOrNull { it.isNotBlank() } ?: "",
+                snippet(doc.body).ifEmpty {
+                    doc.attachments.firstOrNull {
+                        it.name.contains(q, true) }?.name ?: "" },
                 "✎") { openStandaloneNote(doc.id) })
         }
+        col.addView(sectionLabel("Files"))
+        val filesBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL }
+        filesBox.addView(hint(L.t("Searching files and PDFs…")))
+        col.addView(filesBox)
         val items = scheduleItems().filter { it.title.contains(q, true) }
         if (items.isNotEmpty()) {
             col.addView(sectionLabel("Schedule"))
@@ -1360,13 +1466,147 @@ class MainActivity : Activity() {
             for (app in foundApps.take(20)) col.addView(cardView(
                 app.label, "", "▦") { launchApp(app.pkg) })
         }
-        if (notes.isEmpty() && items.isEmpty() && subs.isEmpty() &&
-            foundApps.isEmpty())
-            col.addView(hint("No results"))
-        if (notes.isEmpty() && items.isEmpty() && subs.isEmpty() &&
-            foundApps.isEmpty())
-            col.addView(chip("⌂ " + L.t("Home"), true) { showTab(0) })
         showOverlay(scroll(col)) { showTab(0) }
+        Thread {
+            val hits = searchFilesAndPdfs(q)
+            runOnUiThread {
+                if (generation != searchGeneration) return@runOnUiThread
+                filesBox.removeAllViews()
+                if (hits.isEmpty()) {
+                    filesBox.addView(hint(L.t("No results")))
+                    if (notes.isEmpty() && items.isEmpty() &&
+                        subs.isEmpty() && foundApps.isEmpty())
+                        filesBox.addView(chip("⌂ " + L.t("Home"), true) {
+                            showTab(0) })
+                }
+                for (hit in hits) filesBox.addView(cardView(
+                    hit.name, hit.sub,
+                    if (hit.page >= 0) "⌕" else "▤") {
+                    val back: () -> Unit = { showUnifiedSearch(q) }
+                    when {
+                        hit.mime == "application/pdf" ||
+                            hit.name.endsWith(".pdf", true) ->
+                            openPdf(hit.uri, back, hit.page, hit.rect)
+                        hit.mime.startsWith("image/") ->
+                            openImage(hit.uri, hit.name, back)
+                        hit.mime.startsWith("video/") ->
+                            openVideo(hit.uri, hit.name, back)
+                        else -> openExternal(hit.uri, hit.mime)
+                    }
+                })
+            }
+        }.start()
+    }
+
+    private fun searchFilesAndPdfs(q: String): List<FileHit> {
+        data class Cand(val name: String, val uri: Uri, val mime: String,
+                        val size: Long)
+        val cands = LinkedHashMap<String, Cand>()
+        fun addCand(name: String, uri: Uri, mime: String, size: Long = -1) {
+            if (cands.size < 1000)
+                cands.putIfAbsent(uri.toString(), Cand(name, uri, mime, size))
+        }
+        // Linked subject folders, recursively (all files, not only
+        // viewer-supported ones, so names/text files are findable).
+        fun walk(treeUri: Uri, docId: String, depth: Int) {
+            if (depth > 6 || cands.size >= 1000) return
+            val childrenUri = DocumentsContract
+                .buildChildDocumentsUriUsingTree(treeUri, docId)
+            val cols = arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE)
+            try {
+                contentResolver.query(childrenUri, cols, null, null, null)
+                    ?.use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getString(0) ?: continue
+                            val name = c.getString(1) ?: continue
+                            val mime = c.getString(2) ?: ""
+                            if (mime == DocumentsContract.Document
+                                    .MIME_TYPE_DIR) {
+                                walk(treeUri, id, depth + 1)
+                            } else {
+                                addCand(name, DocumentsContract
+                                    .buildDocumentUriUsingTree(treeUri, id),
+                                    mime, if (c.isNull(3)) -1 else c.getLong(3))
+                            }
+                        }
+                    }
+            } catch (e: Exception) { /* folder grant gone: skip */ }
+        }
+        for (sub in subjects()) {
+            try {
+                val tree = Uri.parse(sub.treeUri)
+                walk(tree, DocumentsContract.getTreeDocumentId(tree), 0)
+            } catch (e: Exception) {}
+        }
+        // Recent files and note attachments are searchable even when
+        // they are not inside a linked folder.
+        try {
+            val arr = JSONArray(prefs.getString("recent_files", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uri = Uri.parse(o.optString("uri"))
+                addCand(o.optString("name").ifEmpty { displayName(uri) },
+                    uri, contentResolver.getType(uri) ?: "application/pdf")
+            }
+        } catch (e: Exception) {}
+        for (doc in standaloneNotes()) for (att in doc.attachments)
+            addCand(att.name, Uri.parse(att.uri), att.mime)
+
+        val hits = mutableListOf<FileHit>()
+        var pdfsScanned = 0
+        for (cand in cands.values) {
+            if (hits.size >= 60) break
+            val isPdf = cand.mime == "application/pdf" ||
+                cand.name.endsWith(".pdf", true)
+            if (cand.name.contains(q, true))
+                hits.add(FileHit(cand.name,
+                    if (isPdf) "PDF" else cand.mime, cand.uri, cand.mime))
+            if (isPdf && pdfsScanned < 40 &&
+                (cand.size < 0 || cand.size < 60_000_000)) {
+                pdfsScanned++
+                val runs = synchronized(pdfTextCache) {
+                    pdfTextCache[cand.uri.toString()]
+                } ?: try {
+                    contentResolver.openInputStream(cand.uri)?.use {
+                        PdfText.extract(it.readBytes())
+                    } ?: emptyList()
+                } catch (e: Exception) { emptyList() }
+                synchronized(pdfTextCache) {
+                    if (pdfTextCache.size > 20) pdfTextCache.clear()
+                    pdfTextCache[cand.uri.toString()] = runs
+                }
+                var perFile = 0
+                for (run in runs) {
+                    if (perFile >= 3 || hits.size >= 60) break
+                    if (run.text.contains(q, true)) {
+                        hits.add(FileHit(cand.name,
+                            L.t("Page") + " ${run.page + 1} · " +
+                                run.text.trim().take(90),
+                            cand.uri, "application/pdf", run.page,
+                            RectF(run.left, run.top, run.right, run.bottom)))
+                        perFile++
+                    }
+                }
+            } else if ((cand.mime.startsWith("text/") ||
+                    cand.name.endsWith(".md", true) ||
+                    cand.name.endsWith(".txt", true)) &&
+                (cand.size < 0 || cand.size < 2_000_000)) {
+                try {
+                    val text = contentResolver.openInputStream(cand.uri)
+                        ?.use { String(it.readBytes(), Charsets.UTF_8) }
+                        ?: ""
+                    val line = text.lines().firstOrNull {
+                        it.contains(q, true) }
+                    if (line != null) hits.add(FileHit(cand.name,
+                        line.trim().take(90), cand.uri, cand.mime))
+                } catch (e: Exception) {}
+            }
+        }
+        return hits
     }
 
     // ---------- Training (MCQ file) ----------
@@ -2080,14 +2320,18 @@ class MainActivity : Activity() {
             val bmp = decodeSampled(uri, 2048)
             runOnUiThread { if (bmp != null) img.setImageBitmap(bmp) else toast("Could not load image") }
         }.start()
-        var zoom = 1f
+        var zoom = prefs.getFloat("imgzoom_" + highlightKey(uri), 1f)
+            .coerceIn(1f, 4f)
+        img.scaleX = zoom; img.scaleY = zoom
+        fun applyZoom(z: Float) {
+            zoom = z.coerceIn(1f, 4f)
+            img.scaleX = zoom; img.scaleY = zoom
+            prefs.edit().putFloat("imgzoom_" + highlightKey(uri), zoom)
+                .apply()
+        }
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        controls.addView(chip("− Zoom", false) {
-            zoom = max(1f, zoom - 0.5f); img.scaleX = zoom; img.scaleY = zoom
-        })
-        controls.addView(chip("+ Zoom", false) {
-            zoom = min(4f, zoom + 0.5f); img.scaleX = zoom; img.scaleY = zoom
-        })
+        controls.addView(chip("− Zoom", false) { applyZoom(zoom - 0.5f) })
+        controls.addView(chip("+ Zoom", false) { applyZoom(zoom + 0.5f) })
         col.addView(controls)
         col.addView(img, LinearLayout.LayoutParams(MATCH, WRAP))
         showOverlay(scroll(col)) { back() }
@@ -2194,6 +2438,9 @@ class MainActivity : Activity() {
                         " / " + fmt(video.duration)
                 }
                 playBtn.text = if (video.isPlaying) "❚❚" else "▶"
+                if (video.isPlaying && video.currentPosition > 0)
+                    prefs.edit().putInt("vidpos_" + highlightKey(uri),
+                        video.currentPosition).apply()
                 video.postDelayed(this, 500)
             }
         }
@@ -2204,6 +2451,10 @@ class MainActivity : Activity() {
                     poster.visibility = View.GONE
                 false
             }
+            val resumeAt = prefs.getInt(
+                "vidpos_" + highlightKey(uri), 0)
+            if (resumeAt > 3000 && video.duration > 0 &&
+                resumeAt < video.duration - 3000) video.seekTo(resumeAt)
             mp.start()
             video.post(ticker)
             // Watchdog: prepared but never actually plays = codec fail.
@@ -2252,7 +2503,8 @@ class MainActivity : Activity() {
 
     // ---------- PDF viewer & tools ----------
 
-    private fun openPdf(uri: Uri, backTo: (() -> Unit)? = null) {
+    private fun openPdf(uri: Uri, backTo: (() -> Unit)? = null,
+                        targetPage: Int = -1, targetRect: RectF? = null) {
         closePdf()
         try {
             pdfFd = contentResolver.openFileDescriptor(uri, "r")
@@ -2263,8 +2515,16 @@ class MainActivity : Activity() {
         }
         pdfUri = uri
         viewerReturn = backTo
-        pdfRuns = null; pdfSearchRect = null; pdfSearchPage = -1
-        pdfPage = prefs.getInt("resume_" + highlightKey(uri), 0)
+        pdfRuns = null
+        pdfSearchRect = targetRect
+        pdfSearchPage = targetPage
+        pdfRestorePlace = targetPage < 0
+        val placeKey = "place_" + highlightKey(uri)
+        pdfResumeZoom = prefs.getFloat(placeKey + "_z", 1f)
+        pdfResumeCx = prefs.getFloat(placeKey + "_x", 0.5f)
+        pdfResumeCy = prefs.getFloat(placeKey + "_y", 0.5f)
+        pdfPage = (if (targetPage >= 0) targetPage
+            else prefs.getInt("resume_" + highlightKey(uri), 0))
             .coerceIn(0, (pdfRenderer?.pageCount ?: 1) - 1)
         highlightMode = false; annotationMode = "none"
         pdfTitle = displayName(uri)
@@ -2303,7 +2563,18 @@ class MainActivity : Activity() {
         showPdfViewer()
     }
 
+    private fun savePdfPlace() {
+        val uri = pdfUri ?: return
+        val hv = highlightView ?: return
+        val (cx, cy) = hv.centerNorm()
+        val key = "place_" + highlightKey(uri)
+        prefs.edit().putInt("resume_" + highlightKey(uri), pdfPage)
+            .putFloat(key + "_z", hv.currentZoom())
+            .putFloat(key + "_x", cx).putFloat(key + "_y", cy).apply()
+    }
+
     private fun closePdf() {
+        savePdfPlace()
         noteSheet?.let { content.removeView(it) }; noteSheet = null
         highlightView?.clearPage()
         synchronized(pdfLock) {
@@ -2505,6 +2776,7 @@ class MainActivity : Activity() {
         highlightView = hv
         hv.onSwipePage = { delta -> gotoPage(pdfPage + delta) }
         hv.onZoomSettled = { zoom ->
+            savePdfPlace()
             tickerHandler.removeCallbacksAndMessages("zoomRender")
             tickerHandler.postAtTime({
                 if (pdfRenderer != null) {
@@ -2512,7 +2784,10 @@ class MainActivity : Activity() {
                 }
             }, "zoomRender", android.os.SystemClock.uptimeMillis() + 150)
         }
-        hv.onPanSettled = { if (hv.currentZoom() > 1.05f) renderVisibleRegion() }
+        hv.onPanSettled = {
+            savePdfPlace()
+            if (hv.currentZoom() > 1.05f) renderVisibleRegion()
+        }
         hv.onEdgeClose = { closePdfToFiles() }
         hv.onTextTap = { nx, ny ->
             textDialog("Add text", "Text", "") { raw ->
@@ -2669,6 +2944,12 @@ class MainActivity : Activity() {
 
         showOverlay(root) { closePdfToFiles() }
         gotoPage(pdfPage)
+        if (pdfRestorePlace && pdfResumeZoom > 1.05f) {
+            hv.post {
+                hv.restorePlace(pdfResumeZoom, pdfResumeCx, pdfResumeCy)
+                renderVisibleRegion()
+            }
+        }
     }
 
 
@@ -3114,7 +3395,7 @@ class MainActivity : Activity() {
     }
 
     private fun displayName(uri: Uri): String {
-        var name = "Document.pdf"
+        var name = "Shared file"
         try {
             contentResolver.query(uri,
                 arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
@@ -3325,8 +3606,11 @@ class MainActivity : Activity() {
         // Open page: free writing; blocks are optional inserts.
         var body: String = "",
         var drawings: MutableList<MutableList<Float>> = mutableListOf(),
-        var imageUri: String = ""
+        var imageUri: String = "",
+        var attachments: MutableList<NoteAttachment> = mutableListOf()
     )
+    private data class NoteAttachment(
+        var uri: String = "", var name: String = "", var mime: String = "")
 
     private fun stepToJson(s: NoteStep): JSONObject = JSONObject().apply {
         put("ty", s.type); put("m", s.matrix); put("t", s.text); put("l", s.label)
@@ -3346,13 +3630,22 @@ class MainActivity : Activity() {
         put("id", d.id); put("title", d.title); put("subject", d.subjectId ?: "")
         put("b", JSONArray(d.blocks.map { stepToJson(it) }))
         put("body", d.body); put("img", d.imageUri)
+        put("att", JSONArray(d.attachments.map { a -> JSONObject().apply {
+            put("u", a.uri); put("n", a.name); put("m", a.mime) } }))
         put("draw", JSONArray(d.drawings.map { JSONArray(it) }))
     }
     private fun docFromJson(o: JSONObject): NoteDoc {
         val d = NoteDoc(o.optString("id"), o.optString("title"),
             o.optString("subject").ifEmpty { null },
             body = o.optString("body"),
-            imageUri = o.optString("img"))
+            imageUri = o.optString("img"),
+            attachments = mutableListOf<NoteAttachment>().apply {
+                val aa = o.optJSONArray("att")
+                if (aa != null) for (i in 0 until aa.length())
+                    aa.optJSONObject(i)?.let { a -> add(NoteAttachment(
+                        a.optString("u"), a.optString("n"),
+                        a.optString("m"))) }
+            })
         val dra = o.optJSONArray("draw")
         if (dra != null) for (i in 0 until dra.length()) {
             val pts = dra.optJSONArray(i) ?: continue
@@ -3782,6 +4075,24 @@ class MainActivity : Activity() {
     /** Extract text inside the last selection rectangle and solve it:
      *  equations open the system solver, anything else the calculator
      *  expression evaluator. Text stays editable before solving. */
+    /** Pull the arithmetic out of selected text: "Total: 12 × 8 = ?"
+     *  -> "12×8". Longest digit/operator run wins; a trailing "= ..."
+     *  answer side is dropped. */
+    private fun extractExpression(text: String): String? {
+        val cleaned = text.replace("−", "-").replace("–", "-")
+            .replace(",", "").replace(" ", "")
+        val candidates = Regex(
+            """[0-9πe√(][0-9.πe√()+\-×÷*/^%!²]*(?:sin|cos|tan|log|ln|sqrt|abs)?[0-9.πe√()+\-×÷*/^%!²]*""")
+            .findAll(cleaned).map { it.value.trim('+', '-', '×', '÷', '*', '/') }
+            .filter { it.any { ch -> ch.isDigit() } }
+            .sortedByDescending { it.length }.toList()
+        for (cand in candidates) {
+            // Prefer a full expression; fall back to a plain number.
+            if (ExprParser(cand).parse() != null) return cand
+        }
+        return candidates.firstOrNull()
+    }
+
     private fun solvePdfSelection() {
         val uri = pdfUri ?: return
         val rect = highlights[pdfPage]?.lastOrNull {
@@ -3820,13 +4131,9 @@ class MainActivity : Activity() {
                                 row.map { it.toString() }.toMutableList()
                             }.toMutableList()))
                     } else {
-                        val v = ExprParser(
-                            text.replace("=", " ").trim()
-                                .split(Regex("\\s+")).lastOrNull() ?: ""
-                        ).parse()
-                        toast(if (v == null) "Could not read that"
-                              else "= " + v.toString()
-                                  .trimEnd('0').trimEnd('.'))
+                        val expr = extractExpression(text)
+                        if (expr == null) toast("Could not read that")
+                        else showCalculatorTool(expr) { showPdfViewer() }
                     }
                 }.show()
         }
@@ -4114,6 +4421,13 @@ class MainActivity : Activity() {
                         }
                     }.start()
                     col.addView(iv)
+                }
+                for (att in doc.attachments) {
+                    col.addView(cardView(att.name.ifEmpty { L.t("Shared file") },
+                        att.mime.ifEmpty { L.t("Tap to open") },
+                        if (att.mime == "application/pdf") "▤" else "⎘") {
+                        openAttachment(doc, att)
+                    })
                 }
             } else if (doc.blocks.isEmpty()) {
                 col.addView(hint("Empty note. Tap + to add a block."))
@@ -5041,7 +5355,8 @@ class MainActivity : Activity() {
 
     // ---------- Calculator tool ----------
     private var calcMemory = 0.0
-    private fun showCalculatorTool() {
+    private fun showCalculatorTool(initialExpr: String = "",
+                                   backTo: (() -> Unit)? = null) {
         // Scale to the screen, do not scroll to reach 0: the keypad
         // rows share whatever height remains after the display and
         // history. Short screens first shrink history, then spacing
@@ -5063,10 +5378,11 @@ class MainActivity : Activity() {
             setPaddingRelative(dp(16), dp(if (compact) 8 else 16),
                 dp(16), dp(if (compact) 8 else 16))
         }
-        col.addView(backTitle("Calculator") { showTab(1) }.apply {
+        col.addView(backTitle("Calculator") {
+            if (backTo != null) backTo() else showTab(1) }.apply {
             if (compact) setPaddingRelative(0, 0, 0, dp(4))
         })
-        var expr = ""
+        var expr = initialExpr
         var justEvaluated = false
         var deg = prefs.getBoolean("calc_deg", true)
         var inv = false
@@ -5318,11 +5634,14 @@ class MainActivity : Activity() {
             // height no longer fits, so allow scrolling, starting
             // at the top with the first rows visible.
             val scroller = scroll(col)
-            showOverlay(scroller) { showTab(1) }
+            showOverlay(scroller) {
+                if (backTo != null) backTo() else showTab(1) }
             scroller.post { scroller.scrollTo(0, 0) }
         } else {
-            showOverlay(col) { showTab(1) }
+            showOverlay(col) {
+                if (backTo != null) backTo() else showTab(1) }
         }
+        if (expr.isNotEmpty()) evaluate()
     }
 
     private fun showSystemTool(prefill: NoteStep? = null) {
@@ -5718,6 +6037,24 @@ class MainActivity : Activity() {
         private var regionBmp: Bitmap? = null
         private var regionNorm: RectF? = null
         fun currentZoom() = zoom
+        /** Page point at the centre of the screen, normalized 0..1:
+         *  this + zoom is the exact place to resume. */
+        fun centerNorm(): Pair<Float, Float> {
+            if (width == 0 || height == 0) return 0.5f to 0.5f
+            return toNormalized(width / 2f, height / 2f)
+        }
+        fun restorePlace(z: Float, cx: Float, cy: Float) {
+            if (width == 0 || height == 0) {
+                post { restorePlace(z, cx, cy) }; return
+            }
+            zoom = z.coerceIn(1f, 5f)
+            panX = width / 2f - cx * pagePxW() * zoom -
+                (width - pagePxW() * zoom) / 2
+            val h = pagePxH() * zoom
+            val base = if (h <= height - 2 * pad) (height - h) / 2 else pad
+            panY = height / 2f - cy * h - base
+            clampPan(); invalidate()
+        }
         fun setRegion(bmp: Bitmap, norm: RectF) {
             regionBmp = bmp; regionNorm = RectF(norm); invalidate()
         }

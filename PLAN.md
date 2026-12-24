@@ -149,3 +149,9 @@ An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the f
 - Code lives on GitHub in the Orbit repo, pushed as work progresses.
 - README.md is the main reference: the basics, the long-term goal (launcher last), and the current dashboard work. It is updated with every change or decision.
 - Every version is reviewed on the phone (APK size, battery, RAM) and adjusted step by step.
+
+## v0.5.7 share / unified search / resume / selection-solve (2026-12-24)
+- Share to Orbit: ACTION_SEND / SEND_MULTIPLE for any type; text/link/file(s) become a new note opened immediately. Shared files are copied into app storage (served by a non-exported provider) so attachments survive grant expiry; tapping an attachment opens PDF/image/video in Orbit, other files externally. Tapping a PDF in a file manager (ACTION_VIEW) still opens the reader directly.
+- Unified search: notes (title/body/blocks/attachment names), linked folders recursively by file name, text inside PDFs (background scan, tap opens exact page with term marked), text files, recent files and note attachments, plus schedule/subjects/apps.
+- Resume exact place: PDF page + zoom + page-centre, video position, image zoom, all per file.
+- Selection Solve: numeric selection opens the calculator prefilled with the extracted expression (result shown, back returns to the PDF); equations with unknowns open the system solver.

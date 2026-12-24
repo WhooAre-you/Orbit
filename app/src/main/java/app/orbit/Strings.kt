@@ -409,5 +409,9 @@ object L {
 "Clear page annotations" to "امسح تعليمات الصفحة",
 
 "Grid is [A|b]: coefficients, last column b. Or type equations and they fill the grid." to "الشبكة [A|b]: المعاملات وآخر عمود b. أو اكتب المعادلات وهي تملى الشبكة.",
+"Shared file" to "ملف مشترك", "shared files" to "ملفات مشتركة",
+"Tap to open" to "دوس للفتح",
+"Searching files and PDFs…" to "بدور في الملفات والـPDF…",
+"Page" to "صفحة",
     )
 }
