@@ -10,6 +10,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -2990,6 +2992,8 @@ class MainActivity : Activity() {
             val continuous = prefs.getBoolean("pdf_continuous", true)
             val scrollLabel = (if (continuous) "● " else "") +
                 L.t("Continuous scroll")
+            val night = highlightView?.nightMode == true
+            val nightLabel = (if (night) "● " else "") + L.t("Night mode")
             AlertDialog.Builder(this, R.style.OrbitDialog)
                 .setItems(arrayOf(
                     "‹  " + L.t("Previous page"),
@@ -2997,6 +3001,7 @@ class MainActivity : Activity() {
                     "#  " + L.t("Go to page") + "…",
                     "↔  " + fitLabel,
                     "⇅  " + scrollLabel,
+                    "☾  " + nightLabel,
                     "⛶  " + L.t("Full screen"),
                     "✓  " + L.t("Training"),
                     "✕  " + L.t("Close"))) { _, which ->
@@ -3017,9 +3022,16 @@ class MainActivity : Activity() {
                             if (!now) highlightView?.snapContinuous()
                             highlightView?.invalidate()
                         }
-                        5 -> toggleChrome()
-                        6 -> pdfUri?.let { loadMcq(it) }
-                        7 -> closePdfToFiles()
+                        5 -> {
+                            val now = highlightView?.nightMode != true
+                            highlightView?.nightMode = now
+                            pdfUri?.let { prefs.edit()
+                                .putBoolean("night_" + highlightKey(it), now)
+                                .apply() }
+                        }
+                        6 -> toggleChrome()
+                        7 -> pdfUri?.let { loadMcq(it) }
+                        8 -> closePdfToFiles()
                     }
                 }.show()
         })
@@ -3028,6 +3040,8 @@ class MainActivity : Activity() {
         val hv = HighlightView(this)
         hv.fitWidth = prefs.getBoolean("pdf_fit_width", false)
         hv.continuous = prefs.getBoolean("pdf_continuous", true)
+        hv.nightMode = pdfUri?.let {
+            prefs.getBoolean("night_" + highlightKey(it), false) } ?: false
         highlightView = hv
         hv.onSwipePage = { delta -> gotoPage(pdfPage + delta) }
         hv.onContinuousPage = { delta ->
@@ -3422,7 +3436,7 @@ class MainActivity : Activity() {
     // -3 marker, -4 selection rectangle; then normalized points.
     // Legacy strokes without a header are highlights.
     private fun drawStrokes(canvas: Canvas, strokes: List<List<Float>>,
-                            w: Float, h: Float) {
+                            w: Float, h: Float, night: Boolean = false) {
         for (stroke in strokes) {
             if (stroke.size < 4) continue
             val strokeStyle = if (stroke[0] < 0f) stroke[0].toInt() else -1
@@ -3434,13 +3448,14 @@ class MainActivity : Activity() {
                 strokeJoin = Paint.Join.ROUND
                 isAntiAlias = true
                 when (strokeStyle) {
-                    -2 -> { color = Color.rgb(20, 20, 24)
+                    -2 -> { color = if (night) Color.rgb(240, 240, 245)
+                                    else Color.rgb(20, 20, 24)
                             strokeWidth = w * 0.006f }
                     -3 -> { color = Color.argb(110, 255, 145, 0)
                             strokeWidth = w * 0.035f }
-                    -4 -> { color = Color.argb(90, 255, 235, 59)
+                    -4 -> { color = Color.argb(if (night) 140 else 90, 255, 235, 59)
                             this.style = Paint.Style.FILL }
-                    else -> { color = Color.argb(90, 255, 235, 59)
+                    else -> { color = Color.argb(if (night) 140 else 90, 255, 235, 59)
                               strokeWidth = w * 0.03f }
                 }
             }
@@ -3461,9 +3476,11 @@ class MainActivity : Activity() {
     }
 
     private fun drawPdfTexts(canvas: Canvas,
-        texts: List<Triple<Float, Float, String>>, w: Float, h: Float) {
+        texts: List<Triple<Float, Float, String>>, w: Float, h: Float,
+        night: Boolean = false) {
         val paint = Paint().apply {
-            color = Color.rgb(180, 30, 30); isAntiAlias = true
+            color = if (night) Color.rgb(255, 120, 120) else Color.rgb(180, 30, 30)
+            isAntiAlias = true
             textSize = w * 0.032f; typeface = Typeface.DEFAULT_BOLD
         }
         for ((x, y, t) in texts)
@@ -3873,7 +3890,7 @@ class MainActivity : Activity() {
             val keyMap = listOf(
                 "hl_" to "", "txt_hl_" to "", "resume_hl_" to "",
                 "imgzoom_hl_" to "", "vidpos_hl_" to "",
-                "pdfnotes_" to "", "place_hl_" to "_z",
+                "pdfnotes_" to "", "night_hl_" to "", "place_hl_" to "_z",
                 "place_hl_" to "_x", "place_hl_" to "_y")
             for ((prefix, tail) in keyMap) {
                 val oldKey = prefix + oldSuffix + tail
@@ -6814,6 +6831,17 @@ class MainActivity : Activity() {
         private var multiTouch = false
         private var lastFocusX = 0f
         private var lastFocusY = 0f
+        /** Night mode inverts the page bitmap at draw time only
+         *  (ColorMatrix on the paint): the file and the rendered
+         *  bitmaps are untouched, toggling is instant, and
+         *  annotations drawn afterwards keep their own colours. */
+        var nightMode = false
+            set(value) {
+                field = value
+                bmpPaint.colorFilter = if (value) invertFilter else null
+                pageBgPaint.color = if (value) Color.BLACK else Color.WHITE
+                invalidate()
+            }
         var onSwipePage: ((Int) -> Unit)? = null
         var onContinuousPage: ((Int) -> Boolean)? = null
         var continuous = true
@@ -6925,6 +6953,11 @@ class MainActivity : Activity() {
             return RectF(left, top, right, bottom)
         }
         private val bmpPaint = Paint().apply { isFilterBitmap = true; isAntiAlias = true }
+        private val invertFilter = ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f)))
         private val shadowPaint = Paint().apply {
             color = Color.argb(90, 0, 0, 0); isAntiAlias = true
         }
@@ -7059,7 +7092,8 @@ class MainActivity : Activity() {
             if (sr != null && pdfSearchPage == pageIndex) {
                 canvas.drawRect(RectF(ox + sr.left * w, oy + sr.top * h,
                     ox + sr.right * w, oy + sr.bottom * h),
-                    Paint().apply { color = Color.argb(110, 250, 204, 21) })
+                    Paint().apply { color = Color.argb(
+                        if (nightMode) 150 else 110, 250, 204, 21) })
             }
             canvas.save()
             canvas.translate(ox, oy)
@@ -7069,9 +7103,9 @@ class MainActivity : Activity() {
                 if (idx >= 0) strokes.removeAt(idx)
             }
             if (isCurrent) currentStroke?.let { strokes.add(it) }
-            drawStrokes(canvas, strokes, w, h)
+            drawStrokes(canvas, strokes, w, h, nightMode)
             if (isCurrent && wordSelectionActive()) drawWordSelection(canvas, w, h)
-            pdfTexts[pageIndex]?.let { drawPdfTexts(canvas, it, w, h) }
+            pdfTexts[pageIndex]?.let { drawPdfTexts(canvas, it, w, h, nightMode) }
             canvas.restore()
         }
 
@@ -7081,9 +7115,11 @@ class MainActivity : Activity() {
         }
         private fun drawWordSelection(canvas: Canvas, w: Float, h: Float) {
             val fill = Paint().apply {
-                color = Color.argb(95, 255, 235, 59); isAntiAlias = true }
+                color = Color.argb(if (nightMode) 150 else 95, 255, 235, 59)
+                isAntiAlias = true }
             val edge = Paint().apply {
-                color = Color.rgb(25, 25, 30); style = Paint.Style.STROKE
+                color = if (nightMode) Color.WHITE else Color.rgb(25, 25, 30)
+                style = Paint.Style.STROKE
                 strokeWidth = dp(1).toFloat(); isAntiAlias = true }
             for (i in selStart..selEnd) {
                 val word = selWords[i]
@@ -7095,13 +7131,17 @@ class MainActivity : Activity() {
                 val (nx, ny) = handleNorm(start)
                 val cx = nx * w; val cy = ny * h
                 val stem = Paint().apply {
-                    color = Color.rgb(25, 25, 30); strokeWidth = dp(2).toFloat()
+                    color = if (nightMode) Color.WHITE else Color.rgb(25, 25, 30)
+                    strokeWidth = dp(2).toFloat()
                     strokeCap = Paint.Cap.ROUND; isAntiAlias = true }
                 canvas.drawLine(cx, cy - dp(2), cx, cy + dp(14), stem)
                 canvas.drawCircle(cx, cy + dp(20), dp(11).toFloat(),
-                    Paint().apply { color = Color.rgb(25, 25, 30); isAntiAlias = true })
+                    Paint().apply {
+                        color = if (nightMode) Color.WHITE else Color.rgb(25, 25, 30)
+                        isAntiAlias = true })
                 canvas.drawCircle(cx, cy + dp(20), dp(11).toFloat(),
-                    Paint().apply { color = Color.WHITE
+                    Paint().apply {
+                        color = if (nightMode) Color.rgb(25, 25, 30) else Color.WHITE
                         style = Paint.Style.STROKE
                         strokeWidth = dp(2).toFloat(); isAntiAlias = true })
             }

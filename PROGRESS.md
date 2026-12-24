@@ -342,3 +342,14 @@ tour taps. Long tours run overnight.
   Valid duplicates removed on purpose do not count as unread.
 - Converted question files rewritten from `/* X` to `* X`.
 - v0.5.23 code 42, 459,811 B, same signing cert.
+
+## v0.5.24 reader night mode (2026-12-24)
+- ⋯ > Night mode toggles page inversion at draw time only
+  (ColorMatrixColorFilter on the bitmap paint; neighbours and the
+  zoom region use the same paint, so continuous + zoom just work).
+  File/bitmaps untouched, toggle instant.
+- Stored per file (night_<file key>, remapped on backup relink),
+  restored when the same file reopens.
+- Annotations draw after the bitmap in their own colours:
+  highlight/search/selection yellow stronger at night, selection
+  edge/handles and pen strokes switch to white, added text brighter.
