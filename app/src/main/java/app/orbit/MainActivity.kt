@@ -540,7 +540,8 @@ class MainActivity : Activity() {
             openStandaloneNote(doc.id)
         })
         col.addView(actions)
-        col.addView(searchBox("⌕  Search apps, notes, files") { q ->
+        col.addView(searchBox("⌕  Search apps, notes, files",
+            debounceMs = -1) { q ->
             if (q.isNotBlank()) showUnifiedSearch(q)
         }.apply {
             layoutParams = LinearLayout.LayoutParams(MATCH, WRAP)
@@ -3401,6 +3402,11 @@ class MainActivity : Activity() {
                 arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                 null, null, null)?.use { c -> if (c.moveToFirst()) name = c.getString(0) ?: name }
         } catch (e: Exception) {}
+        if (name == "Shared file") {
+            val seg = uri.lastPathSegment?.substringAfterLast('/')
+                ?.let { Uri.decode(it) }
+            if (!seg.isNullOrBlank() && seg.contains('.')) name = seg
+        }
         return name
     }
 
@@ -6619,15 +6625,32 @@ class MainActivity : Activity() {
         setOnClickListener { onClick() }
     }
 
-    private fun searchBox(hintText: String, onChange: (String) -> Unit) = EditText(this).apply {
+    private fun searchBox(hintText: String, debounceMs: Long = 0,
+                          onChange: (String) -> Unit) = EditText(this).apply {
         hint = L.t(hintText)
         setHintTextColor(textDim)
         setTextColor(textMain)
         textSize = 16f
         background = rounded(card, dp(16))
         setPaddingRelative(dp(16), dp(14), dp(16), dp(14))
+        imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        setSingleLine(true)
+        setOnEditorActionListener { _, _, _ ->
+            onChange(text.toString()); true }
         addTextChangedListener(object : TextWatcher {
-            override fun afterTextChanged(s: Editable?) = onChange(s?.toString() ?: "")
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString() ?: ""
+                if (debounceMs == 0L) onChange(q)
+                else if (debounceMs < 0) { /* IME search action only */ }
+                else {
+                    // Wait for the whole word: opening results on the
+                    // first keystroke would steal the keyboard.
+                    tickerHandler.removeCallbacksAndMessages("searchDebounce")
+                    tickerHandler.postAtTime({ onChange(q) },
+                        "searchDebounce",
+                        android.os.SystemClock.uptimeMillis() + debounceMs)
+                }
+            }
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
