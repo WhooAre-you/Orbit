@@ -50,6 +50,9 @@ Not separately installed apps — tools inside the same app: each tool's code is
 ## Prototype
 An interactive prototype is ready (2026-12-23), named Dashboard Prototype: the four screens and the four tools (scheduled tool, expenses, PDF, trim/compress) as interactive pages with trial data that resets, in the same look as the conceptual image.
 
+## v0.5.6 note undo burst fix (2026-12-24)
+- Typing undo snapshot is taken when a burst starts; a burst ends only after a >4s pause since the last change. Previously the 4s window ran from the burst start, so slow continuous typing split into partial undos.
+
 ## v0.4.9 calculator fits any screen height (2026-12-23)
 - Scale, not scroll: keypad rows are weighted to the height remaining after display/history; short screens shrink history lines first, then spacing/text. Scrolling is a last resort only below ~520dp. Same rule for other overflow rows: scrolling is a fallback, not the solution.
 

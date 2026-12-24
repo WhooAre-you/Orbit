@@ -3945,15 +3945,17 @@ class MainActivity : Activity() {
             undoStack.add(snapshot())
             if (undoStack.size > 30) undoStack.removeAt(0)
         }
-        // Typing undo: snapshot before a burst of typing (1.5s gap).
-        var lastTextPush = 0L
+        // Typing undo: snapshot before a burst of typing. A burst is
+        // continuous typing; only a >4s pause since the LAST change
+        // starts a new burst (not 4s since the burst began, which split
+        // slow continuous typing into partial undos).
+        var lastTextChange = 0L
         var applyingUndo = false
         fun pushTextUndo() {
             if (applyingUndo) return
             val now = System.currentTimeMillis()
-            if (now - lastTextPush > 4000) {
-                pushUndo(); lastTextPush = now
-            }
+            if (now - lastTextChange > 4000) pushUndo()
+            lastTextChange = now
         }
         fun doUndo() {
             if (undoStack.isEmpty()) { toast(L.t("Nothing to undo")); return }
@@ -3967,7 +3969,7 @@ class MainActivity : Activity() {
             applyingUndo = true
             render()
             applyingUndo = false
-            lastTextPush = 0L
+            lastTextChange = 0L
         }
         // Persistent open-page views (survive block re-renders).
         val titleField = EditText(this).apply {
