@@ -280,4 +280,4 @@ tour taps. Long tours run while Ali sleeps.
   crash-loop under host memory pressure blocked it repeatedly.
 - All same signing cert. Test files dummy generated text only.
 
-- v0.5.18: word-level selection handles on PDF text runs; dragging either handle expands/shrinks by whole words and Copy/Solve text updates live (label under reader). Dummy-text proof pending emulator recovery.
+- v0.5.18: word-level selection handles on PDF text runs; dragging either handle expands/shrinks by whole words and Copy/Solve text updates live (label under reader). Dummy-text proof: screenshot 259 (zoomed, Total line selected, both handles, 1/40).
