@@ -326,6 +326,8 @@ object L {
         "Solution" to "الحل",
         "Copied" to "اتنسخ",
         "Solve selection" to "حل التحديد",
+        "Copy selection" to "انسخ التحديد",
+        "No text found in the selection" to "مفيش نص في التحديد",
         "Correct" to "صح",
         "Wrong" to "غلط",
         "Next" to "التالي",

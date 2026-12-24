@@ -2813,6 +2813,20 @@ class MainActivity : Activity() {
         }
         root.addView(hv, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
+        // Appears right after a selection drag: copy/solve without
+        // leaving the reader or reopening menus.
+        val selBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPaddingRelative(0, dp(8), 0, 0)
+            visibility = View.GONE
+        }
+        selBar.addView(chip("Copy selection", true) { copyPdfSelection() })
+        selBar.addView(chip("Solve selection", false) { solvePdfSelection() })
+        selBar.addView(chip("✕", false) { selBar.visibility = View.GONE })
+        hv.onSelectionDone = { selBar.visibility = View.VISIBLE }
+        root.addView(selBar)
+
         // Bottom toolbar: grouped tools only.
         // Edit PDF = text + highlight + selection (+ page ops, export).
         // Draw = pen + marker + eraser.
@@ -2864,6 +2878,7 @@ class MainActivity : Activity() {
                     mark("highlight") + "▬  " + L.t("Highlight"),
                     mark("selection") + "▭  " + L.t("Selection"),
                     "∑  " + L.t("Solve selection"),
+                    "⧉  " + L.t("Copy selection"),
                     "↩  " + L.t("Undo"),
                     "＋  " + L.t("New"),
                     "✕  " + L.t("Delete"),
@@ -2877,14 +2892,15 @@ class MainActivity : Activity() {
                         1 -> setMode("highlight")
                         2 -> setMode("selection")
                         3 -> solvePdfSelection()
-                        4 -> {
+                        4 -> copyPdfSelection()
+                        5 -> {
                             val strokes = highlights[pdfPage]
                             if (!strokes.isNullOrEmpty()) {
                                 strokes.removeAt(strokes.size - 1)
                                 saveHighlights(); hv.invalidate()
                             }
                         }
-                        5 -> AlertDialog.Builder(this, R.style.OrbitDialog)
+                        6 -> AlertDialog.Builder(this, R.style.OrbitDialog)
                             .setTitle(L.t("Add page after ${pdfPage + 1}"))
                             .setItems(arrayOf(L.t("Blank page"),
                                 L.t("Image page"))) { _, w ->
@@ -2893,15 +2909,15 @@ class MainActivity : Activity() {
                                     uris.firstOrNull()?.let { addImagePage(it) }
                                 }
                             }.show()
-                        6 -> deleteCurrentPage()
-                        7 -> pickImages { uris ->
+                        7 -> deleteCurrentPage()
+                        8 -> pickImages { uris ->
                             if (uris.isNotEmpty()) exportImagesToPdf(uris) }
-                        8 -> confirmMerge {
+                        9 -> confirmMerge {
                             pickPdfs(multiple = true) { uris ->
                                 if (uris.isNotEmpty()) exportMergedPdfs(uris) }
                         }
-                        9 -> savePdfCopy()
-                        10 -> {
+                        10 -> savePdfCopy()
+                        11 -> {
                             highlights.remove(pdfPage)
                             pdfTexts.remove(pdfPage)
                             saveHighlights(); savePdfTexts(); hv.invalidate()
@@ -4118,11 +4134,61 @@ class MainActivity : Activity() {
         return candidates.firstOrNull()
     }
 
-    private fun solvePdfSelection() {
-        val uri = pdfUri ?: return
+    /** Text inside the last selection rectangle, on a background
+     *  thread; empty string when there is no selection/text. */
+    private fun withPdfSelectionText(cb: (String) -> Unit) {
+        val uri = pdfUri
         val rect = highlights[pdfPage]?.lastOrNull {
             it.firstOrNull() == -4f && it.size >= 5
         }
+        if (uri == null || rect == null) { cb(""); return }
+        val page = pdfPage
+        val x1 = min(rect[1], rect[3]); val x2 = max(rect[1], rect[3])
+        val y1 = min(rect[2], rect[4]); val y2 = max(rect[2], rect[4])
+        Thread {
+            val runs = pdfRuns ?: try {
+                contentResolver.openInputStream(uri)?.use {
+                    PdfText.extract(it.readBytes())
+                } ?: emptyList()
+            } catch (e: Exception) { emptyList() }
+            pdfRuns = runs
+            val inside = runs.filter { r ->
+                r.page == page &&
+                (r.left + r.right) / 2f in x1..x2 &&
+                (r.top + r.bottom) / 2f in y1..y2
+            }.sortedWith(compareBy({ it.top }, { it.left }))
+            // Join runs line by line so copied multi-line text keeps
+            // its line breaks.
+            val lines = mutableListOf<MutableList<String>>()
+            var lastTop = -1f
+            for (r in inside) {
+                if (lines.isEmpty() || kotlin.math.abs(r.top - lastTop) > 0.01f) {
+                    lines.add(mutableListOf()); lastTop = r.top
+                }
+                lines.last().add(r.text.trim())
+            }
+            val text = lines.joinToString("\n") {
+                it.joinToString(" ").replace(Regex("\\s+"), " ").trim()
+            }.trim()
+            runOnUiThread { cb(text) }
+        }.start()
+    }
+
+    private fun copyPdfSelection() {
+        withPdfSelectionText { text ->
+            if (text.isBlank()) {
+                toast("No text found in the selection")
+            } else {
+                val cm = getSystemService(CLIPBOARD_SERVICE)
+                    as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData
+                    .newPlainText("Orbit", text))
+                toast("Copied")
+            }
+        }
+    }
+
+    private fun solvePdfSelection() {
         fun showDialog(initial: String) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -4162,25 +4228,7 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }
-        if (rect == null) { showDialog(""); return }
-        val x1 = min(rect[1], rect[3]); val x2 = max(rect[1], rect[3])
-        val y1 = min(rect[2], rect[4]); val y2 = max(rect[2], rect[4])
-        Thread {
-            val runs = pdfRuns ?: try {
-                contentResolver.openInputStream(uri)?.use {
-                    PdfText.extract(it.readBytes())
-                } ?: emptyList()
-            } catch (e: Exception) { emptyList() }
-            pdfRuns = runs
-            val inside = runs.filter { r ->
-                r.page == pdfPage &&
-                (r.left + r.right) / 2f in x1..x2 &&
-                (r.top + r.bottom) / 2f in y1..y2
-            }.sortedWith(compareBy({ it.top }, { it.left }))
-            val text = inside.joinToString(" ") { it.text.trim() }
-                .replace(Regex("\\s+"), " ").trim()
-            runOnUiThread { showDialog(text) }
-        }.start()
+        withPdfSelectionText { text -> showDialog(text) }
     }
 
     private fun togglePdfNoteSheet() {
@@ -6058,6 +6106,7 @@ class MainActivity : Activity() {
         var onEdgeClose: (() -> Unit)? = null
         var onTap: (() -> Unit)? = null
         var onTextTap: ((Float, Float) -> Unit)? = null
+        var onSelectionDone: (() -> Unit)? = null
         var fitWidth = false
         private var regionBmp: Bitmap? = null
         private var regionNorm: RectF? = null
@@ -6282,8 +6331,12 @@ class MainActivity : Activity() {
                                 saveHighlights()
                             }
                         }
+                        val wasSelection = annotationMode == "selection"
                         currentStroke = null
                         invalidate()
+                        if (wasSelection &&
+                                event.actionMasked == MotionEvent.ACTION_UP)
+                            onSelectionDone?.invoke()
                     } else if (annotationMode == "none" &&
                             event.actionMasked == MotionEvent.ACTION_UP &&
                             zoom > 1.05f) {

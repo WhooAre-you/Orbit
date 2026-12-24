@@ -256,3 +256,7 @@ tour taps. Long tours run while Ali sleeps.
 - PDF top-bar search is a drawn magnifier vector (ic_search), not the ⌕ glyph.
 - Sanitized placeholder Shared_file/shared-file now displays as "Shared file"; real names preserved, copy prefix stripped.
 - v0.5.13 code 32, 435,235 B, same signing cert.
+
+## v0.5.14 copy selection (2026-12-24)
+- After a selection drag, Copy/Solve bar appears in reader; Copy extracts text (line breaks kept) to clipboard, toast Copied; also Edit PDF > Copy selection. Solve reuses same extraction.
+- v0.5.14 code 33, 435,235 B, same signing cert.
