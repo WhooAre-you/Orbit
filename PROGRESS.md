@@ -370,3 +370,10 @@ tour taps. Long tours run overnight.
   1/10 with page 1 framed (283), tap page 7 -> reader at 7/10
   with Dummy page 7 on top (284).
 - v0.5.25 code 44, 463,907 B, same signing cert.
+
+## v0.5.26 thumbnail close fix (2026-12-24)
+- closeSheet clears every thumbnail ImageView
+  (setImageDrawable(null)) before recycling cached bitmaps.
+- Bottom bar checked in screenshot 284 (283 sheet covers it):
+  Note / Edit PDF / Draw / Pages / arrow all whole, not crowded
+  or clipped; spacing unchanged.

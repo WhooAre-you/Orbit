@@ -3331,6 +3331,9 @@ class MainActivity : Activity() {
         lateinit var overlay: FrameLayout
         fun closeSheet() {
             if (gen == thumbSheetGen) thumbSheetGen++
+            // Detach bitmaps from their ImageViews before recycling,
+            // so no draw can touch a recycled bitmap.
+            for (img in cells) img.setImageDrawable(null)
             content.removeView(overlay)
             synchronized(cache) {
                 for (bmp in cache.values) bmp.recycle()
