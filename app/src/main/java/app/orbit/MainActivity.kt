@@ -1683,7 +1683,7 @@ class MainActivity : Activity() {
         }
         // Best effort for PDF text where markers share a line.
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
-            .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer:|Ans:|Correct:|/\\*|\\*\\s*[A-Ea-e]\\b))"), "$1\n")
+            .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer:|Ans:|Correct:|/\\*|\\*[ \\t]+[A-Ea-e]\\b))"), "$1\n")
             .replace(Regex("(?m)(\\S)[ \\t]{2,}(?=[A-E][).]\\s)"), "$1\n")
         var q: String? = null
         var opts = linkedMapOf<Char, String>()
@@ -1740,8 +1740,10 @@ class MainActivity : Activity() {
                 } -> {
                     val letter = om.groupValues[1].uppercase()[0]
                     var body = om.groupValues[2].trim()
-                    // Inline correct marker: "B) text /*" or "B) * text"
-                    if (body.endsWith("/*") || body.endsWith("*")) {
+                    // Inline correct marker: "B) text /*" or "B) * text".
+                    // A lone "*" is option text itself (symbol options).
+                    if (body.length > 1 &&
+                        (body.endsWith("/*") || body.endsWith(" *"))) {
                         ansLetter = letter
                         body = body.removeSuffix("/*").removeSuffix("*").trim()
                     }
