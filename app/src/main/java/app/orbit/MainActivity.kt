@@ -175,6 +175,8 @@ class MainActivity : Activity() {
     private var pdfPageLabel: TextView? = null
     private var pdfTitle = ""
     private val pdfLock = Any()
+    private var thumbSheetGen = 0
+    private val pageThumbExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -3218,6 +3220,7 @@ class MainActivity : Activity() {
                 }.show()
         }
         bar.addView(drawBtn)
+        bar.addView(toolButton("▦", "Pages", false) { showPageThumbs() })
         bar.addView(toolButton("⌄", "", false, weight = 0.45f) { toggleChrome() })
         root.addView(bar)
         var chromeVisible = true
@@ -3306,6 +3309,162 @@ class MainActivity : Activity() {
     /** Type a page number and jump straight there (tap the page
      *  label in the top bar, or ⋯ > Go to page). Out-of-range
      *  numbers clamp to the first/last page. */
+
+    /** Page thumbnails sheet: 3-column grid over the page, tap jumps.
+     *  Lazy: only cells near the visible viewport render (plus one
+     *  row of buffer), small LRU cache, generation token cancels
+     *  pending work on close and cached bitmaps are recycled.
+     *  Night mode: thumbnails inverted like the page itself, so the
+     *  sheet matches what the reader shows (cleaner on dark). */
+    private fun showPageThumbs() {
+        val renderer = pdfRenderer ?: return
+        val count = renderer.pageCount
+        if (count == 0) return
+        val gen = ++thumbSheetGen
+        val night = highlightView?.nightMode == true
+        val invert = if (night) ColorMatrixColorFilter(ColorMatrix(floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f, 0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f, 0f, 0f, 0f, 1f, 0f))) else null
+        val cache = LinkedHashMap<Int, Bitmap>(16, 0.75f, true)
+        val cells = ArrayList<ImageView>(count)
+        val pending = HashSet<Int>()
+        lateinit var overlay: FrameLayout
+        fun closeSheet() {
+            if (gen == thumbSheetGen) thumbSheetGen++
+            content.removeView(overlay)
+            synchronized(cache) {
+                for (bmp in cache.values) bmp.recycle()
+                cache.clear()
+            }
+        }
+        val grid = android.widget.GridLayout(this).apply {
+            columnCount = 3
+            setPaddingRelative(dp(8), dp(4), dp(8), dp(12))
+        }
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        scroll.addView(grid, FrameLayout.LayoutParams(MATCH, WRAP))
+        fun loadVisible() {
+            if (gen != thumbSheetGen) return
+            val top = scroll.scrollY - scroll.height / 2
+            val bottom = scroll.scrollY + scroll.height + scroll.height / 2
+            for (i in 0 until count) {
+                val cell = grid.getChildAt(i) ?: continue
+                if (cell.bottom < top || cell.top > bottom) continue
+                val img = cells[i]
+                synchronized(cache) { cache[i]?.let { img.setImageBitmap(it) } }
+                if (img.drawable != null) continue
+                val fresh = synchronized(pending) { pending.add(i) }
+                if (!fresh) continue
+                pageThumbExecutor.execute {
+                    var bmp: Bitmap? = null
+                    try {
+                        if (gen == thumbSheetGen) synchronized(pdfLock) {
+                            if (pdfRenderer === renderer && gen == thumbSheetGen) {
+                                val page = renderer.openPage(i)
+                                val w = 260
+                                val h = max(1, (w.toFloat() * page.height / page.width).toInt())
+                                bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                bmp!!.eraseColor(Color.WHITE)
+                                page.render(bmp!!, null, null,
+                                    PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                page.close()
+                            }
+                        }
+                    } catch (e: Exception) { bmp?.recycle(); bmp = null }
+                    synchronized(pending) { pending.remove(i) }
+                    val done = bmp
+                    if (done == null) return@execute
+                    runOnUiThread {
+                        if (gen != thumbSheetGen) { done.recycle(); return@runOnUiThread }
+                        synchronized(cache) {
+                            cache[i] = done
+                            while (cache.size > 30) {
+                                val eldest = cache.entries.first()
+                                cache.remove(eldest.key)
+                                if (eldest.key != i) {
+                                    cells[eldest.key].setImageDrawable(null)
+                                    eldest.value.recycle()
+                                }
+                            }
+                        }
+                        cells[i].setImageBitmap(done)
+                    }
+                }
+            }
+        }
+        val cellH = dp(168)
+        for (i in 0 until count) {
+            val current = i == pdfPage
+            val img = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                colorFilter = invert
+                background = rounded(if (night) Color.BLACK else Color.WHITE, dp(6))
+                contentDescription = L.t("Pages") + " " + (i + 1)
+            }
+            cells.add(img)
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPaddingRelative(dp(6), dp(6), dp(6), dp(4))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (current) blend(bg, accent, 0.16f) else Color.TRANSPARENT)
+                    if (current) setStroke(dp(2), accent)
+                }
+                addView(img, LinearLayout.LayoutParams(MATCH, cellH))
+                addView(TextView(this@MainActivity).apply {
+                    text = (i + 1).toString(); textSize = 13f
+                    gravity = Gravity.CENTER
+                    typeface = if (current) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    setTextColor(if (current) textMain else textDim)
+                    setPaddingRelative(0, dp(4), 0, 0)
+                })
+                setOnClickListener { closeSheet(); gotoPage(i) }
+            }
+            grid.addView(cell, android.widget.GridLayout.LayoutParams(
+                android.widget.GridLayout.spec(i / 3),
+                android.widget.GridLayout.spec(i % 3, 1f)).apply {
+                width = 0; height = WRAP
+                setMargins(dp(3), dp(3), dp(3), dp(3))
+            })
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(bg, dp(20))
+            setPaddingRelative(dp(10), dp(12), dp(10), dp(6))
+            setOnClickListener { }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(dp(8), 0, dp(4), dp(6))
+        }
+        header.addView(TextView(this).apply {
+            text = L.t("Pages") + "  ·  ${pdfPage + 1} / $count"
+            textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textMain)
+        }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        header.addView(TextView(this).apply {
+            text = "✕"; textSize = 18f; setTextColor(textDim)
+            setPaddingRelative(dp(12), dp(4), dp(8), dp(4))
+            setOnClickListener { closeSheet() }
+        })
+        panel.addView(header)
+        panel.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            setOnClickListener { closeSheet() }
+            addView(panel, FrameLayout.LayoutParams(MATCH,
+                (resources.displayMetrics.heightPixels * 0.78f).toInt(),
+                Gravity.BOTTOM))
+        }
+        content.addView(overlay, FrameLayout.LayoutParams(MATCH, MATCH))
+        scroll.viewTreeObserver.addOnScrollChangedListener { loadVisible() }
+        scroll.post {
+            val row = pdfPage / 3
+            val cell = grid.getChildAt(row * 3)
+            if (cell != null) scroll.scrollTo(0, max(0, cell.top - dp(8)))
+            loadVisible()
+        }
+    }
+
     private fun showGoToPage() {
         val renderer = pdfRenderer ?: return
         val count = renderer.pageCount

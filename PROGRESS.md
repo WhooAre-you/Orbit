@@ -353,3 +353,20 @@ tour taps. Long tours run overnight.
 - Annotations draw after the bitmap in their own colours:
   highlight/search/selection yellow stronger at night, selection
   edge/handles and pen strokes switch to white, added text brighter.
+
+## v0.5.25 page thumbnails (2026-12-24)
+- Reader bottom bar: Pages (grid) button opens a sheet over the
+  page, 3 columns of thumbnails with the page number under each,
+  current page framed in accent, tap closes the sheet and jumps
+  straight to that page; sheet scrolls to the current row on open.
+- Lazy: only cells within the visible viewport (plus half a screen
+  buffer) render, on a single background thread under pdfLock;
+  small LRU cache (30 small bitmaps), evicted cells cleared before
+  recycle; generation token cancels pending renders on close and
+  cached bitmaps are recycled.
+- Night mode choice: thumbnails inverted with the same ColorMatrix
+  as the page, so the sheet matches the reader on dark.
+- Proof (emulator, generated dummy 10-page PDF only): sheet open
+  1/10 with page 1 framed (283), tap page 7 -> reader at 7/10
+  with Dummy page 7 on top (284).
+- v0.5.25 code 44, 463,907 B, same signing cert.
