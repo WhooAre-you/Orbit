@@ -151,6 +151,7 @@ class MainActivity : Activity() {
     private var pendingCreate: ((Uri) -> Unit)? = null
     private var pendingImagePick: ((List<Uri>) -> Unit)? = null
     private var pendingPdfPick: ((List<Uri>) -> Unit)? = null
+    private var pendingExportLabel: Pair<String, String>? = null
 
     // Open PDF state.
     private var pdfFd: ParcelFileDescriptor? = null
@@ -1798,6 +1799,27 @@ class MainActivity : Activity() {
             if (!L.ar) { L.set(this, true); recreate() }
         })
         col.addView(langRow)
+        col.addView(sectionLabel("Backup"))
+        col.addView(cardView("Export backup",
+            "One zip: notes, highlights, places and files", "⇩") {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US)
+                .format(Date())
+            startExport("orbit-backup-$stamp.zip", "application/zip",
+                "Saving backup…" to "Backup saved") { out ->
+                writeBackup(out)
+            }
+        })
+        col.addView(cardView("Import backup",
+            "Restore a backup zip, replacing current data", "⇪") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/zip"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                    "application/zip", "application/octet-stream"))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivityForResult(intent, REQ_BACKUP_IMPORT)
+        })
         col.addView(sectionLabel("Coming later"))
         for ((name, desc) in TOOLS) {
             col.addView(cardView(name, desc) {
@@ -3498,14 +3520,160 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun startExport(suggestedName: String, writer: (OutputStream) -> Unit) {
+    private fun startExport(suggestedName: String, writer: (OutputStream) -> Unit) =
+        startExport(suggestedName, "application/pdf",
+            "Saving PDF…" to "PDF saved", writer)
+
+    private fun startExport(suggestedName: String, mime: String,
+                            label: Pair<String, String>,
+                            writer: (OutputStream) -> Unit) {
         pendingExport = writer
+        pendingExportLabel = label
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/pdf"
+            type = mime
             putExtra(Intent.EXTRA_TITLE, suggestedName)
         }
         startActivityForResult(intent, REQ_CREATE)
+    }
+
+    // ---------- backup export / import ----------
+    // One zip: orbit-backup.json (every preference, typed: notes,
+    // highlights, resume places, schedule, groups, appearance,
+    // language) plus files/ (shared attachments and code files).
+    // Thumbnail cache is derived data and stays out. External SAF
+    // folder grants cannot travel in a zip; their entries restore,
+    // and the folder may need picking once on a new device.
+
+    private fun writeBackup(out: OutputStream) {
+        val prefsJson = JSONObject()
+        for ((key, value) in prefs.all) {
+            val entry = when (value) {
+                is String -> JSONObject().put("t", "s").put("v", value)
+                is Int -> JSONObject().put("t", "i").put("v", value)
+                is Long -> JSONObject().put("t", "l").put("v", value)
+                is Boolean -> JSONObject().put("t", "b").put("v", value)
+                is Float -> JSONObject().put("t", "f")
+                    .put("v", value.toDouble())
+                is Set<*> -> JSONObject().put("t", "ss")
+                    .put("v", JSONArray(value.map { it.toString() }))
+                else -> null
+            }
+            if (entry != null) prefsJson.put(key, entry)
+        }
+        val root = JSONObject()
+            .put("format", "orbit-backup")
+            .put("version", 1)
+            .put("exportedAt", System.currentTimeMillis())
+            .put("appVersion", UpdateChecker.currentVersion(this))
+            .put("prefs", prefsJson)
+        java.util.zip.ZipOutputStream(
+            java.io.BufferedOutputStream(out)).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("orbit-backup.json"))
+            zip.write(root.toString().toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+            val base = filesDir
+            base.walkTopDown().forEach { file ->
+                if (!file.isFile) return@forEach
+                val rel = file.relativeTo(base).path
+                if (rel == "thumbs" || rel.startsWith("thumbs/"))
+                    return@forEach
+                zip.putNextEntry(java.util.zip.ZipEntry("files/$rel"))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    private fun confirmImportBackup(uri: Uri) {
+        AlertDialog.Builder(this)
+            .setTitle(L.t("Import backup"))
+            .setMessage(L.t("This replaces all current Orbit data " +
+                "with the backup. Continue?"))
+            .setNegativeButton(L.t("Cancel"), null)
+            .setPositiveButton(L.t("Import")) { _, _ ->
+                toast("Importing backup…")
+                Thread {
+                    val ok = try { readBackup(uri); true }
+                        catch (e: Exception) { false }
+                    runOnUiThread {
+                        if (ok) {
+                            toast("Backup imported")
+                            L.init(this)
+                            showTab(1)
+                        } else toast("Import failed: not an Orbit backup")
+                    }
+                }.start()
+            }
+            .show()
+    }
+
+    private fun readBackup(uri: Uri) {
+        // Copy to cache first so the zip can be validated completely
+        // before anything current is touched.
+        val tmp = java.io.File(cacheDir, "orbit-import.zip")
+        contentResolver.openInputStream(uri)?.use { input ->
+            tmp.outputStream().use { input.copyTo(it) }
+        } ?: throw IllegalStateException("unreadable")
+        try {
+            java.util.zip.ZipFile(tmp).use { zip ->
+                val jsonEntry = zip.getEntry("orbit-backup.json")
+                    ?: throw IllegalStateException("no backup json")
+                val root = JSONObject(zip.getInputStream(jsonEntry)
+                    .readBytes().toString(Charsets.UTF_8))
+                if (root.optString("format") != "orbit-backup")
+                    throw IllegalStateException("bad format")
+                val prefsJson = root.getJSONObject("prefs")
+                // Validate every file path before replacing anything.
+                val fileEntries = zip.entries().toList().filter {
+                    it.name.startsWith("files/") && !it.isDirectory }
+                val base = filesDir.canonicalFile
+                for (entry in fileEntries) {
+                    val dest = java.io.File(base,
+                        entry.name.removePrefix("files/")).canonicalFile
+                    if (!dest.path.startsWith(base.path + "/"))
+                        throw IllegalStateException("bad path")
+                }
+                // Replace files (shared attachments, code), keep thumbs.
+                filesDir.listFiles()?.forEach { child ->
+                    if (child.name != "thumbs") child.deleteRecursively()
+                }
+                for (entry in fileEntries) {
+                    val dest = java.io.File(base,
+                        entry.name.removePrefix("files/"))
+                    dest.parentFile?.mkdirs()
+                    zip.getInputStream(entry).use { input ->
+                        dest.outputStream().use { input.copyTo(it) }
+                    }
+                }
+                // Replace every preference with the backed-up values.
+                val editor = prefs.edit().clear()
+                val keys = prefsJson.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entry = prefsJson.getJSONObject(key)
+                    when (entry.optString("t")) {
+                        "s" -> editor.putString(key, entry.optString("v"))
+                        "i" -> editor.putInt(key, entry.optInt("v"))
+                        "l" -> editor.putLong(key, entry.optLong("v"))
+                        "b" -> editor.putBoolean(key, entry.optBoolean("v"))
+                        "f" -> editor.putFloat(key,
+                            entry.optDouble("v").toFloat())
+                        "ss" -> {
+                            val arr = entry.optJSONArray("v")
+                            val set = mutableSetOf<String>()
+                            if (arr != null) for (i in 0 until arr.length())
+                                set.add(arr.optString(i))
+                            editor.putStringSet(key, set)
+                        }
+                    }
+                }
+                if (!editor.commit())
+                    throw IllegalStateException("prefs commit failed")
+            }
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun pickImages(onPick: (List<Uri>) -> Unit) {
@@ -6886,7 +7054,10 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK || data == null) {
-            if (requestCode == REQ_CREATE) { pendingExport = null; pendingCreate = null }
+            if (requestCode == REQ_CREATE) {
+                pendingExport = null; pendingCreate = null
+                pendingExportLabel = null
+            }
             return
         }
         when (requestCode) {
@@ -6912,13 +7083,16 @@ class MainActivity : Activity() {
                 if (createCb != null) { pendingCreate = null; createCb(uri); return }
                 val writer = pendingExport ?: return
                 pendingExport = null
-                toast("Saving PDF…")
+                val label = pendingExportLabel
+                    ?: ("Saving PDF…" to "PDF saved")
+                pendingExportLabel = null
+                toast(label.first)
                 Thread {
                     val ok = try {
                         contentResolver.openOutputStream(uri)?.use { writer(it) }
                         true
                     } catch (e: Exception) { false }
-                    runOnUiThread { toast(if (ok) "PDF saved" else "Saving failed") }
+                    runOnUiThread { toast(if (ok) label.second else "Saving failed") }
                 }.start()
             }
             REQ_IMAGES -> {
@@ -6932,6 +7106,9 @@ class MainActivity : Activity() {
                 uris.forEach { takePersistable(it) }
                 val cb = pendingPdfPick; pendingPdfPick = null
                 cb?.invoke(uris)
+            }
+            REQ_BACKUP_IMPORT -> {
+                data.data?.let { confirmImportBackup(it) }
             }
         }
     }
@@ -7310,6 +7487,7 @@ class MainActivity : Activity() {
         """
         private const val REQ_IMAGES = 13
         private const val REQ_PDFS = 14
+        private const val REQ_BACKUP_IMPORT = 15
         private val TOOLS = listOf(
             "Scheduled tool" to "Runs once a day on its own",
             "Expenses" to "Light money and expense tracking",

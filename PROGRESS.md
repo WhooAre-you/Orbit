@@ -294,3 +294,17 @@ tour taps. Long tours run while Ali sleeps.
 - Handles proof: 259 (zoomed, Total line, both handles, 1/40),
   260 after dragging handles (selection expanded to the line
   above plus Total line, label updated).
+
+## v0.5.20 backup export/import (2026-12-24)
+- Tools > Backup: Export backup writes one zip via SAF create-document:
+  orbit-backup.json (format/version/exportedAt/appVersion + every
+  preference typed s/i/l/b/f/ss: notes, highlights, resume places,
+  schedule, groups, appearance, language) + files/ (shared attachments,
+  code files; thumbs cache excluded). Suggested name
+  orbit-backup-YYYYMMDD-HHMM.zip.
+- Import backup picks a zip, confirms replacement, copies to cache and
+  validates format + every file path (zip-slip) before touching current
+  data, then replaces files (thumbs kept) and all preferences (commit).
+  External SAF folder grants cannot travel; entries restore, folder may
+  need re-picking once on a new device.
+- Arabic strings added. v0.5.20 code 39, 451,619 B, same signing cert.
