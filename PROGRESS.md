@@ -377,3 +377,23 @@ tour taps. Long tours run overnight.
 - Bottom bar checked in screenshot 284 (283 sheet covers it):
   Note / Edit PDF / Draw / Pages / arrow all whole, not crowded
   or clipped; spacing unchanged.
+
+## v0.5.27 page rotation (2026-12-24)
+- ⋯ > Rotate 90° cycles 0/90/180/270, stored per file
+  (rot_<file key>, remapped on backup relink), restored on reopen.
+- Draw-time canvas rotation around the page centre: bitmap,
+  search mark, highlights, drawings, word selection and added
+  text all draw in unrotated normalized page space inside the
+  rotated canvas, so they rotate with the page in place. Touch
+  mapping inverse-rotates, so strokes/selection made while
+  rotated store in the same unrotated space; selection handles
+  map forward for hit-testing; resume centre converts too.
+- Display width/height swap at 90/270: fit-width/fit-page,
+  continuous neighbours and thumbnails (rendered with a
+  rotation matrix, still lazy) follow the rotated shape.
+  Night mode unchanged (same paint filter). Zoom-region
+  re-render is skipped while rotated; the 2x full-page bitmap
+  carries zoom. Rotating resets zoom/pan/scroll to fit.
+- Night thumbnails proof first (v0.5.26, dummy 10-page PDF):
+  sheet open at night, thumbnails inverted black with white
+  text like the page, page 7 framed (285). Choice: inverted.

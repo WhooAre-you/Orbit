@@ -3004,6 +3004,7 @@ class MainActivity : Activity() {
                     "↔  " + fitLabel,
                     "⇅  " + scrollLabel,
                     "☾  " + nightLabel,
+                    "⟳  " + L.t("Rotate 90°"),
                     "⛶  " + L.t("Full screen"),
                     "✓  " + L.t("Training"),
                     "✕  " + L.t("Close"))) { _, which ->
@@ -3031,9 +3032,19 @@ class MainActivity : Activity() {
                                 .putBoolean("night_" + highlightKey(it), now)
                                 .apply() }
                         }
-                        6 -> toggleChrome()
-                        7 -> pdfUri?.let { loadMcq(it) }
-                        8 -> closePdfToFiles()
+                        6 -> {
+                            val hv2 = highlightView
+                            if (hv2 != null) {
+                                hv2.rotationDeg = (hv2.rotationDeg + 90) % 360
+                                hv2.resetTransform()
+                                pdfUri?.let { prefs.edit()
+                                    .putInt("rot_" + highlightKey(it),
+                                        hv2.rotationDeg).apply() }
+                            }
+                        }
+                        7 -> toggleChrome()
+                        8 -> pdfUri?.let { loadMcq(it) }
+                        9 -> closePdfToFiles()
                     }
                 }.show()
         })
@@ -3044,6 +3055,8 @@ class MainActivity : Activity() {
         hv.continuous = prefs.getBoolean("pdf_continuous", true)
         hv.nightMode = pdfUri?.let {
             prefs.getBoolean("night_" + highlightKey(it), false) } ?: false
+        hv.rotationDeg = pdfUri?.let {
+            prefs.getInt("rot_" + highlightKey(it), 0) } ?: 0
         highlightView = hv
         hv.onSwipePage = { delta -> gotoPage(pdfPage + delta) }
         hv.onContinuousPage = { delta ->
@@ -3273,6 +3286,9 @@ class MainActivity : Activity() {
     private fun renderVisibleRegion() {
         val renderer = pdfRenderer ?: return
         val hv = highlightView ?: return
+        // Zoom-region re-render is in unrotated page space; while
+        // rotated the 2x full-page bitmap carries the zoom.
+        if (hv.rotationDeg != 0) { hv.clearRegion(); return }
         val norm = hv.visibleNormRect() ?: return
         if (norm.width() <= 0f || norm.height() <= 0f) return
         val bmpW = min(1440, max(1, hv.width))
@@ -3364,11 +3380,32 @@ class MainActivity : Activity() {
                         if (gen == thumbSheetGen) synchronized(pdfLock) {
                             if (pdfRenderer === renderer && gen == thumbSheetGen) {
                                 val page = renderer.openPage(i)
+                                val rot = highlightView?.rotationDeg ?: 0
+                                val odd = rot == 90 || rot == 270
                                 val w = 260
-                                val h = max(1, (w.toFloat() * page.height / page.width).toInt())
+                                val h = max(1, (w.toFloat() *
+                                    (if (odd) page.width else page.height) /
+                                    (if (odd) page.height else page.width)).toInt())
                                 bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                                 bmp!!.eraseColor(Color.WHITE)
-                                page.render(bmp!!, null, null,
+                                val m = android.graphics.Matrix()
+                                when (rot) {
+                                    90 -> { val sc = w.toFloat() / page.height
+                                        m.setValues(floatArrayOf(0f, -sc,
+                                            page.height * sc, sc, 0f, 0f,
+                                            0f, 0f, 1f)) }
+                                    180 -> { val sc = w.toFloat() / page.width
+                                        m.setValues(floatArrayOf(-sc, 0f,
+                                            page.width * sc, 0f, -sc,
+                                            page.height * sc, 0f, 0f, 1f)) }
+                                    270 -> { val sc = w.toFloat() / page.height
+                                        m.setValues(floatArrayOf(0f, sc, 0f,
+                                            -sc, 0f, page.width * sc,
+                                            0f, 0f, 1f)) }
+                                    else -> m.setScale(w.toFloat() / page.width,
+                                        w.toFloat() / page.width)
+                                }
+                                page.render(bmp!!, null, m,
                                     PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                                 page.close()
                             }
@@ -4052,7 +4089,7 @@ class MainActivity : Activity() {
             val keyMap = listOf(
                 "hl_" to "", "txt_hl_" to "", "resume_hl_" to "",
                 "imgzoom_hl_" to "", "vidpos_hl_" to "",
-                "pdfnotes_" to "", "night_hl_" to "", "place_hl_" to "_z",
+                "pdfnotes_" to "", "night_hl_" to "", "rot_hl_" to "", "place_hl_" to "_z",
                 "place_hl_" to "_x", "place_hl_" to "_y")
             for ((prefix, tail) in keyMap) {
                 val oldKey = prefix + oldSuffix + tail
@@ -7004,6 +7041,33 @@ class MainActivity : Activity() {
                 pageBgPaint.color = if (value) Color.BLACK else Color.WHITE
                 invalidate()
             }
+        /** Page rotation in degrees (0/90/180/270), per file.
+         *  Applied as a canvas rotation at draw time around the
+         *  page centre, so the bitmap and every annotation
+         *  (highlight, drawing, selection, search, added text),
+         *  all stored in unrotated normalized page space, rotate
+         *  together and stay in their correct place. Display
+         *  width/height swap at 90/270, so fit-width still fits. */
+        var rotationDeg = 0
+            set(value) {
+                field = ((value % 360) + 360) % 360
+                clearRegion(); clampPan(); invalidate()
+            }
+        private val rotOdd get() = rotationDeg == 90 || rotationDeg == 270
+        private val effPageW get() = if (rotOdd) pageH else pageW
+        private val effPageH get() = if (rotOdd) pageW else pageH
+        fun resetTransform() {
+            zoom = 1f; panX = 0f; panY = 0f; scrollY = 0f
+            flingVel = 0f; clearRegion(); clampPan(); invalidate()
+        }
+        /** Unrotated normalized point -> displayed normalized. */
+        private fun dispNorm(nx: Float, ny: Float): Pair<Float, Float> =
+            when (rotationDeg) {
+                90 -> (1f - ny) to nx
+                180 -> (1f - nx) to (1f - ny)
+                270 -> ny to (1f - nx)
+                else -> nx to ny
+            }
         var onSwipePage: ((Int) -> Unit)? = null
         var onContinuousPage: ((Int) -> Boolean)? = null
         var continuous = true
@@ -7023,7 +7087,8 @@ class MainActivity : Activity() {
         }
         fun snapContinuous() { scrollY = 0f; flingVel = 0f; invalidate() }
         private val pageGap get() = dp(14).toFloat()
-        private fun neighbourH(ph: Float, pw: Float) = pagePxW() * ph / pw
+        private fun neighbourH(ph: Float, pw: Float) =
+            pagePxW() * (if (rotOdd) pw / ph else ph / pw)
         /** Move the continuous stack by dy pixels (finger direction).
          *  Crossing half a page makes the neighbour the current page
          *  and keeps the residual offset, so motion never jumps. */
@@ -7093,11 +7158,12 @@ class MainActivity : Activity() {
                 post { restorePlace(z, cx, cy) }; return
             }
             zoom = z.coerceIn(1f, 5f)
-            panX = width / 2f - cx * pagePxW() * zoom -
+            val (dcx, dcy) = dispNorm(cx, cy)
+            panX = width / 2f - dcx * pagePxW() * zoom -
                 (width - pagePxW() * zoom) / 2
             val h = pagePxH() * zoom
             val base = if (h <= height - 2 * pad) (height - h) / 2 else pad
-            panY = height / 2f - cy * h - base
+            panY = height / 2f - dcy * h - base
             clampPan(); invalidate()
         }
         fun setRegion(bmp: Bitmap, norm: RectF) {
@@ -7182,10 +7248,10 @@ class MainActivity : Activity() {
         private fun pagePxW(): Float {
             val byWidth = max(1f, width - 2f * pad)
             if (fitWidth) return byWidth
-            val byHeight = max(1f, height - 2f * pad) * pageW / pageH
+            val byHeight = max(1f, height - 2f * pad) * effPageW / effPageH
             return min(byWidth, byHeight)
         }
-        private fun pagePxH() = pagePxW() * pageH / pageW
+        private fun pagePxH() = pagePxW() * effPageH / effPageW
         private fun originX() = (width - pagePxW() * zoom) / 2 + panX
         private fun originY(): Float {
             val h = pagePxH() * zoom
@@ -7241,33 +7307,41 @@ class MainActivity : Activity() {
             canvas.drawRoundRect(RectF(ox, oy + dp(3), ox + w, oy + h + dp(3)),
                 dp(4).toFloat(), dp(4).toFloat(), shadowPaint)
             canvas.drawRect(rect, pageBgPaint)
-            canvas.drawBitmap(bmp, null, rect, bmpPaint)
-            if (isCurrent) {
+            // Everything page-shaped draws inside one rotated
+            // canvas in unrotated page space (w2 x h2), so bitmap,
+            // search mark, highlights, drawings, selection and
+            // added text all rotate together, in place.
+            val w2 = if (rotOdd) h else w
+            val h2 = if (rotOdd) w else h
+            canvas.save()
+            canvas.translate(ox + w / 2f, oy + h / 2f)
+            if (rotationDeg != 0) canvas.rotate(rotationDeg.toFloat())
+            canvas.translate(-w2 / 2f, -h2 / 2f)
+            canvas.drawBitmap(bmp, null, RectF(0f, 0f, w2, h2), bmpPaint)
+            if (isCurrent && rotationDeg == 0) {
                 val rb = regionBmp; val rn = regionNorm
                 if (rb != null && rn != null && !rb.isRecycled) {
                     canvas.drawBitmap(rb, null, RectF(
-                        ox + rn.left * w, oy + rn.top * h,
-                        ox + rn.right * w, oy + rn.bottom * h), bmpPaint)
+                        rn.left * w2, rn.top * h2,
+                        rn.right * w2, rn.bottom * h2), bmpPaint)
                 }
             }
             val sr = pdfSearchRect
             if (sr != null && pdfSearchPage == pageIndex) {
-                canvas.drawRect(RectF(ox + sr.left * w, oy + sr.top * h,
-                    ox + sr.right * w, oy + sr.bottom * h),
+                canvas.drawRect(RectF(sr.left * w2, sr.top * h2,
+                    sr.right * w2, sr.bottom * h2),
                     Paint().apply { color = Color.argb(
                         if (nightMode) 150 else 110, 250, 204, 21) })
             }
-            canvas.save()
-            canvas.translate(ox, oy)
             var strokes = highlights[pageIndex]?.toMutableList() ?: mutableListOf()
             if (isCurrent && wordSelectionActive()) {
                 val idx = strokes.indexOfLast { it.firstOrNull() == -4f }
                 if (idx >= 0) strokes.removeAt(idx)
             }
             if (isCurrent) currentStroke?.let { strokes.add(it) }
-            drawStrokes(canvas, strokes, w, h, nightMode)
-            if (isCurrent && wordSelectionActive()) drawWordSelection(canvas, w, h)
-            pdfTexts[pageIndex]?.let { drawPdfTexts(canvas, it, w, h, nightMode) }
+            drawStrokes(canvas, strokes, w2, h2, nightMode)
+            if (isCurrent && wordSelectionActive()) drawWordSelection(canvas, w2, h2)
+            pdfTexts[pageIndex]?.let { drawPdfTexts(canvas, it, w2, h2, nightMode) }
             canvas.restore()
         }
 
@@ -7313,17 +7387,28 @@ class MainActivity : Activity() {
             val w = pagePxW() * zoom; val h = pagePxH() * zoom
             for ((which, start) in listOf(0 to true, 1 to false)) {
                 val (nx, ny) = handleNorm(start)
-                val cx = originX() + nx * w
-                val cy = originY() + ny * h + dp(20)
+                val (dxn, dyn) = dispNorm(nx, ny)
+                val cx = originX() + dxn * w
+                val cy = originY() + dyn * h + dp(20)
                 val dx = x - cx; val dy = y - cy
                 if (dx * dx + dy * dy <= dp(38) * dp(38)) return which
             }
             return -1
         }
 
-        private fun toNormalized(x: Float, y: Float): Pair<Float, Float> =
-            ((x - originX()) / (pagePxW() * zoom)) to
-            ((y - originY()) / (pagePxH() * zoom))
+        /** Screen point -> unrotated normalized page point
+         *  (inverse of the display rotation), so strokes and
+         *  selection drawn while rotated store correctly. */
+        private fun toNormalized(x: Float, y: Float): Pair<Float, Float> {
+            val dx = (x - originX()) / (pagePxW() * zoom)
+            val dy = (y - originY()) / (pagePxH() * zoom)
+            return when (rotationDeg) {
+                90 -> dy to (1f - dx)
+                180 -> (1f - dx) to (1f - dy)
+                270 -> (1f - dy) to dx
+                else -> dx to dy
+            }
+        }
 
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val annotating = annotationMode != "none"
