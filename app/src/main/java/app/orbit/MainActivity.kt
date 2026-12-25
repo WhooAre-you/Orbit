@@ -2003,7 +2003,7 @@ class MainActivity : Activity() {
                              expected: Int = questions.size,
                              essaySkipped: Int = 0,
                              sourceName: String = "questions") {
-        val noKey = questions.any { it.answer < 0 }
+        val noKey = questions.none { it.answer >= 0 }
         var index = 0
         val answers = mutableMapOf<Int, Int>()
         // Flagged = user says the key is wrong; never counted.
@@ -2029,7 +2029,7 @@ class MainActivity : Activity() {
                 appendLine("Date: " + SimpleDateFormat(
                     "yyyy-MM-dd HH:mm", Locale.US).format(now))
                 appendLine("Solved: ${answers.size}/${questions.size}")
-                appendLine("الملف مفيهوش مفتاح إجابات")
+                if (noKey) appendLine("الملف مفيهوش مفتاح إجابات")
                 questions.forEachIndexed { i, mcq ->
                     appendLine()
                     var stem = mcq.q.replace(Regex("\\s+"), " ").trim()

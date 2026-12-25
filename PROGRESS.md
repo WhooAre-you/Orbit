@@ -436,3 +436,8 @@ tour taps. Long tours run overnight.
   order: number + stem (100 chars max, ellipsis), answer letter+text
   or "— (not answered)". Parser keeps source question numbers
   (Q: files get sequential numbers).
+
+## v0.5.30 no-key condition fix (2026-12-25)
+- noKey is now questions.none { answer >= 0 }, so a mixed file
+  (some keyed, some not) scores normally with no banner.
+- The export header no-key line is written only if (noKey).
