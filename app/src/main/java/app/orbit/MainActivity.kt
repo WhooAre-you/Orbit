@@ -2064,7 +2064,7 @@ class MainActivity : Activity() {
         render = {
             val col = column()
             col.addView(backTitle("Training") { showTab(1) })
-            if (noKey) col.addView(hint(
+            if (noKey) col.addView(warningBanner(
                 "الملف مفيهوش مفتاح إجابات"))
             if (essaySkipped > 0) col.addView(hint(
                 "${questions.size} questions with choices, " +
@@ -8180,6 +8180,23 @@ class MainActivity : Activity() {
             letterSpacing = if (L.ar) 0f else 0.14f; setTextColor(textMain)
         })
         return row
+    }
+
+    private fun warningBanner(text: String) = TextView(this).apply {
+        this.text = "⚠  " + L.t(text)
+        textSize = 14f
+        typeface = Typeface.DEFAULT_BOLD
+        setTextColor(textMain)
+        gravity = Gravity.CENTER
+        background = GradientDrawable().apply {
+            cornerRadius = dp(12).toFloat()
+            setColor(blend(card, accent, 0.18f))
+            setStroke(dp(1), blend(cardStroke, accent, 0.65f))
+        }
+        setPaddingRelative(dp(12), dp(10), dp(12), dp(10))
+        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply {
+            topMargin = dp(8); bottomMargin = dp(4)
+        }
     }
 
     private fun hint(text: String) = TextView(this).apply {

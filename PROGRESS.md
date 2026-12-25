@@ -441,3 +441,13 @@ tour taps. Long tours run overnight.
 - noKey is now questions.none { answer >= 0 }, so a mixed file
   (some keyed, some not) scores normally with no banner.
 - The export header no-key line is written only if (noKey).
+
+## v0.5.31 no-key banner visibility (2026-12-25)
+- The no-key banner is now a warning chip: thin accent border,
+  tinted card background, bold main-colour text with ⚠, instead of
+  dim hint text that was hard to read on black.
+- Count check: the current Data Structure compilation on disk is
+  the updated 194-question file (101 MCQ + 45 True/False + 48
+  essay, 23 pages), so 146 with choices + 48 essay is correct for
+  that file, not a wrapped-line miscount. The older 181-question
+  copy (92 + 41 + 48) gives 133 + 48.
