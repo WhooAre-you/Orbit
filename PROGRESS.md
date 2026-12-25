@@ -451,3 +451,12 @@ tour taps. Long tours run overnight.
   essay, 23 pages), so 146 with choices + 48 essay is correct for
   that file, not a wrapped-line miscount. The older 181-question
   copy (92 + 41 + 48) gives 133 + 48.
+
+## v0.5.32 export section headings + essay note (2026-12-25)
+- The MCQ parser keeps the section heading it saw (Multiple Choice
+  Questions / True / False) on each question. Answers export prints
+  that heading before the first question of each section, so when
+  source numbering restarts at 1 per section the repeated numbers
+  stay unambiguous when compared line by line with a key.
+- Export ends with "Essay questions: N, not part of this export",
+  so a choices-only export does not look incomplete.

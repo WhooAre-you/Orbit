@@ -1646,7 +1646,8 @@ class MainActivity : Activity() {
     // questions" instead of silently dropping them.
     private data class Mcq(val q: String, val options: List<String>,
                            val answer: Int, val explanation: String = "",
-                           val number: Int = 0)
+                           val number: Int = 0,
+                           val section: String? = null)
 
     private data class McqParse(val questions: List<Mcq>, val expected: Int,
                                 val markers: Int = 0,
@@ -1659,7 +1660,8 @@ class MainActivity : Activity() {
         var duplicates = 0
         var seqNumber = 0
         fun add(q: String, options: List<String>, answer: Int,
-                explanation: String, number: Int = 0) {
+                explanation: String, number: Int = 0,
+                section: String? = null) {
             val cleanQ = q.trim()
             val cleanOpts = options.map { it.trim() }
             // answer -1 = no key in file: still a usable question.
@@ -1669,7 +1671,7 @@ class MainActivity : Activity() {
                 .lowercase().replace(Regex("\\s+"), " ")
             if (seen.add(key))
                 out.add(Mcq(cleanQ, cleanOpts, answer, explanation.trim(),
-                    if (number > 0) number else ++seqNumber))
+                    if (number > 0) number else ++seqNumber, section))
             else duplicates++
         }
         val trimmed = text.trim()
@@ -1710,7 +1712,7 @@ class MainActivity : Activity() {
         val numRe = Regex("^(\\d{1,4})(?:[).]\\s+|-(?=[ \\t])\\s*|[).](?=[A-Za-z\\u0600-\\u06FF]))(.+)$")
         // Choices A-E, any case, in order: A) (A) A. A: a) (a) a.
         val optRe = Regex("^[○•◦]?\\s*(?:\\(([A-Ea-e])\\)|([A-Ea-e])\\s*[).:])\\s*(.+)$")
-        val headingRe = Regex("^(Multiple Choice Questions|T\\s?rue\\s*/\\s*False|Essay\\s*/\\s*Code Questions)(\\s*\\(\\d+\\))?$", RegexOption.IGNORE_CASE)
+        val headingRe = Regex("^(Multiple Choice(?: Questions)?|T\\s?rue\\s*(?:/|or)\\s*False(?: Questions)?|Essay\\s*/\\s*Code Questions)(\\s*\\(\\d+\\))?$", RegexOption.IGNORE_CASE)
         val skipHeadingRe = Regex("^(Choose the correct answer|Choose between False and True|Answer the [Ff]ollowing [Qq]uestions|Exercises\\s*[—-]\\s*book pp?\\..*|Question\\s*\\(\\d+\\):.*|Overview in Data Structures|Contents|Sources)$", RegexOption.IGNORE_CASE)
         val tagOnlyRe = Regex("^(?:Data Structures\\s+)?(?:Final|Mid|Summer|Practical Exam)(\\s+\\d{4}(/\\d{4})?)?$|^(Book|Sheet|Quiz)$", RegexOption.IGNORE_CASE)
         val tagTailRe = Regex("\\s+(?:(?:Data Structures\\s+)?(?:Final|Mid|Summer|Practical Exam)(\\s+\\d{4}(/\\d{4})?)?|Book|Sheet|Quiz)\\s*$", RegexOption.IGNORE_CASE)
@@ -1759,6 +1761,8 @@ class MainActivity : Activity() {
         var qNumber = 0
         var started = false
         var section: String? = null // choices / essay
+        var currentHeading: String? = null
+        var qHeading: String? = null
         fun flush() {
             val letters = opts.keys.sorted()
             var ans = ansLetter?.let { letters.indexOf(it) } ?: -1
@@ -1777,11 +1781,12 @@ class MainActivity : Activity() {
                 if (letters.size >= 2) {
                     expected++
                     add(cleanQ, letters.map { opts[it] ?: "" }, ans,
-                        explanation, qNumber)
+                        explanation, qNumber, qHeading)
                 } else if (qNumbered) essaySkipped++
                 else if (firstBadLine == null) firstBadLine = qStartLine
             }
             q = null; qStartLine = null; qNumbered = false; qNumber = 0
+            qHeading = null
             opts = linkedMapOf()
             ansLetter = null; ansText = null
             explanation = ""; field = ""; lastOpt = null
@@ -1820,6 +1825,8 @@ class MainActivity : Activity() {
             val heading = headingRe.find(line)
             when {
                 heading != null -> { flush()
+                    currentHeading = heading.groupValues[1]
+                        .replace(Regex("\\s+"), " ").trim()
                     section = if (heading.groupValues[1]
                         .startsWith("Essay", true)) "essay" else "choices"
                     nextNumber = 1; started = true; field = "" }
@@ -1829,12 +1836,14 @@ class MainActivity : Activity() {
                 compilation && !started && q == null &&
                     !numbered && qm == null -> Unit // preamble
                 qm != null -> { flush(); markers++; started = true
+                    qHeading = currentHeading
                     qNumbered = false
                     qNumber = qm.groupValues[1].toIntOrNull() ?: 0
                     q = qm.groupValues[2]
                     qm.groupValues[1].toIntOrNull()?.let { nextNumber = it + 1 }
                     qStartLine = line; field = "q" }
                 numbered -> { flush(); markers++; started = true
+                    qHeading = currentHeading
                     qNumbered = true; qNumber = num!!
                     nextNumber = num + 1
                     q = nm!!.groupValues[2].trim()
@@ -2030,8 +2039,17 @@ class MainActivity : Activity() {
                     "yyyy-MM-dd HH:mm", Locale.US).format(now))
                 appendLine("Solved: ${answers.size}/${questions.size}")
                 if (noKey) appendLine("الملف مفيهوش مفتاح إجابات")
+                var lastSection: String? = null
                 questions.forEachIndexed { i, mcq ->
                     appendLine()
+                    // Numbering restarts per section in compilation
+                    // files, so name the section before its first
+                    // question or "1." would repeat with no context.
+                    if (mcq.section != null &&
+                        mcq.section != lastSection) {
+                        appendLine(mcq.section)
+                        lastSection = mcq.section
+                    }
                     var stem = mcq.q.replace(Regex("\\s+"), " ").trim()
                     if (stem.length > 100) stem = stem.take(99) + "…"
                     appendLine("${mcq.number}. $stem")
@@ -2042,6 +2060,9 @@ class MainActivity : Activity() {
                         mcq.options[choice].replace(
                             Regex("\\s+"), " ").trim())
                 }
+                appendLine()
+                appendLine("Essay questions: $essaySkipped, " +
+                    "not part of this export")
             }
             try {
                 val dir = java.io.File(filesDir, "shared")
