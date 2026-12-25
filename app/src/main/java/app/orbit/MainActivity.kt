@@ -2115,6 +2115,14 @@ class MainActivity : Activity() {
             })
             row.addView(texts,
                 LinearLayout.LayoutParams(0, WRAP, 1f))
+            // Visible Open beside Solve: the row tap alone did not
+            // say it opens the file.
+            row.addView(chip("Open", false, outline = true) {
+                if (missing) relinkMissing(e.uri, e.name)
+                else if (e.kind == "pdf")
+                    openPdf(uri, backTo = { showLibrary() })
+                else loadMcq(uri)
+            })
             row.addView(chip(L.t("Solve"), true) {
                 if (missing) relinkMissing(e.uri, e.name)
                 else loadMcq(uri)
@@ -2263,6 +2271,10 @@ class MainActivity : Activity() {
         // choice, written on every tap. If the file was edited and
         // questions shifted, only hash-mismatched answers drop.
         val progressKey = mcqProgressKey(sourceUri)
+        // v0.5.33 content-keyed session for this same file.
+        val legacySessionKey = "mcq_session_" +
+            questions.joinToString("|") { mcqKey(it) }
+                .hashCode().toString()
         var finished = false
         fun questionHash(mcq: Mcq): String =
             mcq.q.lowercase().replace(Regex("\\s+"), " ").trim()
@@ -2304,9 +2316,7 @@ class MainActivity : Activity() {
             var raw = prefs.getString(progressKey, null)
             var legacy = false
             if (raw == null) {
-                val sessionId = questions.joinToString("|") {
-                    mcqKey(it) }.hashCode().toString()
-                raw = prefs.getString("mcq_session_$sessionId", null)
+                raw = prefs.getString(legacySessionKey, null)
                 legacy = raw != null
             }
             if (raw == null) return false
@@ -2577,8 +2587,20 @@ class MainActivity : Activity() {
                     restoreSession(); render()
                 }
                 .setNegativeButton(L.t("Start over")) { _, _ ->
-                    // Clears this file's progress only.
-                    prefs.edit().remove(progressKey).apply()
+                    // Clears this file only: new progress, the
+                    // legacy v0.5.33 session (else the sheet
+                    // returns until a question is answered), and
+                    // this file's flagged questions - both the
+                    // in-session set and their mcq_flagged keys.
+                    val savedFlagged = (prefs.getStringSet(
+                        "mcq_flagged", emptySet()) ?: emptySet())
+                        .toMutableSet()
+                    questions.forEach { savedFlagged.remove(mcqKey(it)) }
+                    prefs.edit().remove(progressKey)
+                        .remove(legacySessionKey)
+                        .putStringSet("mcq_flagged", savedFlagged)
+                        .apply()
+                    flagged.clear()
                     index = 0; answers.clear(); finished = false
                     showExplain = false; render()
                 }

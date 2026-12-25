@@ -321,6 +321,7 @@ object L {
         "Open a file, or start a note." to "افتح ملف، أو ابدأ ملاحظة.",
         "Training" to "تدريب",
         "Library" to "المكتبة", "Questions" to "أسئلة",
+        "Open" to "افتح",
         "Today" to "النهاردة", "Yesterday" to "امبارح",
         "Earlier" to "قبل كده", "Continue" to "كمّل",
         "Start over" to "ابدأ من الأول",

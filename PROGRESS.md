@@ -486,3 +486,12 @@ tour taps. Long tours run overnight.
   v0.5.33 content-keyed sessions migrate on first open.
 - Continue x/y / Start over sheet on open; Start over clears only
   that file. Training takes persistable read permission.
+
+## v0.5.35 Library Open button + Start over cleanup (2026-12-25)
+- Every Library row shows a visible Open chip beside Solve (same
+  action as the row tap: PDF at last place, drill into Training).
+- Start over also deletes the legacy v0.5.33 mcq_session_<hash>
+  for that file, so the Continue sheet cannot come back from the
+  old session before a question is answered.
+- Start over clears that file's flagged questions: the in-session
+  set and their keys in the mcq_flagged preference set.

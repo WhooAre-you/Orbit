@@ -18,8 +18,8 @@ android {
         // Recent Android only: personal app, keeps code and size down.
         minSdk = 29
         targetSdk = 35
-        versionCode = 53
-        versionName = "0.5.34"
+        versionCode = 54
+        versionName = "0.5.35"
     }
 
     signingConfigs {
