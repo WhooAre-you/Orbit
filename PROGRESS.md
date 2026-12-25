@@ -413,3 +413,26 @@ tour taps. Long tours run overnight.
   first unparseable line (120 chars), reason, Copy details + OK.
 - Dummy proof: numbered+old file opens 1/3 (287); wrong-layout text
   dialog (288); image-only PDF dialog (289).
+
+## v0.5.29 MCQ no-key mode + compilation layout (2026-12-24)
+- Questions with choices but no answer key open a normal session:
+  tap marks the choice (changeable), Next continues, no
+  correct/wrong and no score; banner "الملف مفيهوش مفتاح إجابات".
+  A file with questions is never rejected for a missing key.
+- Compilation layout: numbered-dash question + source tag
+  (Final/Mid/Summer/Practical Exam + year, Book/Sheet/Quiz,
+  Data Structures Final) stripped, also tag alone on next line.
+  Choices may start ○/•/◦, two or four on one line, any letter
+  order (A,C,B,D from columns) sorted to A,B,C,D for display.
+- Preamble before the first numbered question and section
+  headings (Multiple Choice / True-False / Essay, Choose...,
+  Exercises — book..., Question (n):...) are excluded.
+  Numbered question with no choices = essay: skipped, counted,
+  reported in session ("N questions with choices, M essay skipped").
+- End screen always (Finish early too): answered count; with a key,
+  score + wrong list (source number, yours, correct). No-key export:
+  share-sheet txt "Orbit answers - <source> - <yyyy-MM-dd HHmm>.txt",
+  header source/date/solved/no-key line, then per question in source
+  order: number + stem (100 chars max, ellipsis), answer letter+text
+  or "— (not answered)". Parser keeps source question numbers
+  (Q: files get sequential numbers).

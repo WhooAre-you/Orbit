@@ -1645,26 +1645,31 @@ class MainActivity : Activity() {
     // (missing options/answer), the session says "Read X of Y
     // questions" instead of silently dropping them.
     private data class Mcq(val q: String, val options: List<String>,
-                           val answer: Int, val explanation: String = "")
+                           val answer: Int, val explanation: String = "",
+                           val number: Int = 0)
 
     private data class McqParse(val questions: List<Mcq>, val expected: Int,
                                 val markers: Int = 0,
-                                val firstBadLine: String? = null)
+                                val firstBadLine: String? = null,
+                                val essaySkipped: Int = 0)
 
     private fun parseMcq(text: String): McqParse {
         val out = mutableListOf<Mcq>()
         val seen = HashSet<String>()
         var duplicates = 0
+        var seqNumber = 0
         fun add(q: String, options: List<String>, answer: Int,
-                explanation: String) {
+                explanation: String, number: Int = 0) {
             val cleanQ = q.trim()
             val cleanOpts = options.map { it.trim() }
+            // answer -1 = no key in file: still a usable question.
             if (cleanQ.isEmpty() || cleanOpts.size < 2 ||
-                answer !in cleanOpts.indices) return
+                (answer != -1 && answer !in cleanOpts.indices)) return
             val key = (cleanQ + "|" + cleanOpts.joinToString("|"))
                 .lowercase().replace(Regex("\\s+"), " ")
             if (seen.add(key))
-                out.add(Mcq(cleanQ, cleanOpts, answer, explanation.trim()))
+                out.add(Mcq(cleanQ, cleanOpts, answer, explanation.trim(),
+                    if (number > 0) number else ++seqNumber))
             else duplicates++
         }
         val trimmed = text.trim()
@@ -1693,6 +1698,10 @@ class MainActivity : Activity() {
         val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
             .replace(Regex("(?m)(\\S)[ \\t]+(?=(?:Q:|Question:|E:|Explain:|Explanation:|Answer\\s*[-:]|Ans\\s*[-:]|Correct\\s*[-:]|/\\*|\\*[ \\t]*[A-Ea-e]\\b))"), "$1\n")
             .replace(Regex("(?m)(\\S)[ \\t]{2,}(?=(?:[A-Ea-e][).:]|\\([A-Ea-e]\\))\\s)"), "$1\n")
+            // Compilation layout: ○ A) ... ○ B) ... on one line.
+            .replace(Regex("(?m)(\\S)[ \\t]+(?=[○•◦][ \\t]*\\(?[A-Ea-e][).:])"), "$1\n")
+            // PDF extraction can split a number: "1 1- ..." = 11-
+            .replace(Regex("(?m)^(\\d) (\\d)-"), "$1$2-")
         val lines = normalized.lines()
         // Question: Q:/Question:/س: , Q1./Q1)/Q 1./Q1: , numbered
         // 1./1)/1- and glued 1.What (letter right after the dot).
@@ -1700,7 +1709,12 @@ class MainActivity : Activity() {
             RegexOption.IGNORE_CASE)
         val numRe = Regex("^(\\d{1,4})(?:[).]\\s+|-(?=[ \\t])\\s*|[).](?=[A-Za-z\\u0600-\\u06FF]))(.+)$")
         // Choices A-E, any case, in order: A) (A) A. A: a) (a) a.
-        val optRe = Regex("^(?:\\(([A-Ea-e])\\)|([A-Ea-e])\\s*[).:])\\s*(.+)$")
+        val optRe = Regex("^[○•◦]?\\s*(?:\\(([A-Ea-e])\\)|([A-Ea-e])\\s*[).:])\\s*(.+)$")
+        val headingRe = Regex("^(Multiple Choice Questions|T\\s?rue\\s*/\\s*False|Essay\\s*/\\s*Code Questions)(\\s*\\(\\d+\\))?$", RegexOption.IGNORE_CASE)
+        val skipHeadingRe = Regex("^(Choose the correct answer|Choose between False and True|Answer the [Ff]ollowing [Qq]uestions|Exercises\\s*[—-]\\s*book pp?\\..*|Question\\s*\\(\\d+\\):.*|Overview in Data Structures|Contents|Sources)$", RegexOption.IGNORE_CASE)
+        val tagOnlyRe = Regex("^(?:Data Structures\\s+)?(?:Final|Mid|Summer|Practical Exam)(\\s+\\d{4}(/\\d{4})?)?$|^(Book|Sheet|Quiz)$", RegexOption.IGNORE_CASE)
+        val tagTailRe = Regex("\\s+(?:(?:Data Structures\\s+)?(?:Final|Mid|Summer|Practical Exam)(\\s+\\d{4}(/\\d{4})?)?|Book|Sheet|Quiz)\\s*$", RegexOption.IGNORE_CASE)
+        val compilation = text.contains('○') || text.contains('◦')
         // Keys: *B, * B, /* B, Answer:a, Ans-a, Ans:a, Correct:a,
         // (a) alone on its line.
         val markRe = Regex("^(?:/\\*|\\*|Answer|Ans|Correct(?: answer)?)\\s*[-:]?\\s*\\(?([A-Ea-e])\\)?(?:\\b.*)?$",
@@ -1740,6 +1754,11 @@ class MainActivity : Activity() {
         var firstBadLine: String? = null
         var qStartLine: String? = null
         var nextNumber: Int? = null // sequential numbered questions
+        var essaySkipped = 0
+        var qNumbered = false
+        var qNumber = 0
+        var started = false
+        var section: String? = null // choices / essay
         fun flush() {
             val letters = opts.keys.sorted()
             var ans = ansLetter?.let { letters.indexOf(it) } ?: -1
@@ -1752,14 +1771,18 @@ class MainActivity : Activity() {
                 }
             }
             if (q != null) {
-                expected++
-                val before = out.size
-                add(q!!, letters.map { opts[it] ?: "" }, ans, explanation)
-                if (out.size == before && firstBadLine == null &&
-                    !(letters.size >= 2 && ans in letters.indices))
-                    firstBadLine = qStartLine
+                var cleanQ = q!!.trim()
+                while (tagTailRe.containsMatchIn(cleanQ))
+                    cleanQ = tagTailRe.replace(cleanQ, "").trim()
+                if (letters.size >= 2) {
+                    expected++
+                    add(cleanQ, letters.map { opts[it] ?: "" }, ans,
+                        explanation, qNumber)
+                } else if (qNumbered) essaySkipped++
+                else if (firstBadLine == null) firstBadLine = qStartLine
             }
-            q = null; qStartLine = null; opts = linkedMapOf()
+            q = null; qStartLine = null; qNumbered = false; qNumber = 0
+            opts = linkedMapOf()
             ansLetter = null; ansText = null
             explanation = ""; field = ""; lastOpt = null
         }
@@ -1782,16 +1805,38 @@ class MainActivity : Activity() {
             val om = if (indented) null else optRe.find(line)
             val nm = if (indented) null else numRe.find(line)
             val num = nm?.groupValues?.get(1)?.toIntOrNull()
-            val numbered = nm != null && num != null &&
-                (nextNumber == null || num == nextNumber ||
-                    (num == 1 && (ansLetter != null || opts.size >= 2))) &&
+            val dashNumbered = Regex("^\\d{1,4}\\s*-\\s").containsMatchIn(line)
+            val sequential = nextNumber == null || num == nextNumber ||
+                (compilation && dashNumbered && nextNumber != null &&
+                    num != null && num > nextNumber!!) ||
+                (num == 1 && (ansLetter != null || opts.size >= 2 ||
+                    section != null))
+            val numbered = nm != null && num != null && sequential &&
                 (q == null || ansLetter != null || ansText != null ||
-                    opts.size >= 2) && numberedOk(idx)
+                    opts.size >= 2 || qNumbered) &&
+                (numberedOk(idx) ||
+                    (compilation && dashNumbered &&
+                        (started || section != null)))
+            val heading = headingRe.find(line)
             when {
-                qm != null -> { flush(); markers++; q = qm.groupValues[2]
+                heading != null -> { flush()
+                    section = if (heading.groupValues[1]
+                        .startsWith("Essay", true)) "essay" else "choices"
+                    nextNumber = 1; started = true; field = "" }
+                skipHeadingRe.containsMatchIn(line) -> {
+                    flush(); field = "" }
+                tagOnlyRe.containsMatchIn(line) && q != null -> Unit
+                compilation && !started && q == null &&
+                    !numbered && qm == null -> Unit // preamble
+                qm != null -> { flush(); markers++; started = true
+                    qNumbered = false
+                    qNumber = qm.groupValues[1].toIntOrNull() ?: 0
+                    q = qm.groupValues[2]
                     qm.groupValues[1].toIntOrNull()?.let { nextNumber = it + 1 }
                     qStartLine = line; field = "q" }
-                numbered -> { flush(); markers++; nextNumber = num!! + 1
+                numbered -> { flush(); markers++; started = true
+                    qNumbered = true; qNumber = num!!
+                    nextNumber = num + 1
                     q = nm!!.groupValues[2].trim()
                     qStartLine = line; field = "q" }
                 em != null && q != null -> {
@@ -1803,11 +1848,7 @@ class MainActivity : Activity() {
                 tm != null && q != null -> {
                     ansText = tm.groupValues[1]; field = ""
                 }
-                om != null && q != null && run {
-                    val letter = (om.groupValues[1].ifEmpty {
-                        om.groupValues[2] }).uppercase()[0]
-                    letter == 'A' + opts.size || opts.containsKey(letter)
-                } -> {
+                om != null && q != null -> {
                     val letter = (om.groupValues[1].ifEmpty {
                         om.groupValues[2] }).uppercase()[0]
                     var body = om.groupValues[3].trim()
@@ -1819,14 +1860,20 @@ class MainActivity : Activity() {
                     if (body.startsWith("* ")) {
                         ansLetter = letter; body = body.substring(2).trim()
                     }
-                    opts[letter] = body; lastOpt = letter; field = "opt"
+                    // Any order in file (A,C,B,D from columns);
+                    // display sorts A,B,C,D in flush().
+                    if (opts.containsKey(letter))
+                        opts[letter] = opts[letter] + " " + body
+                    else opts[letter] = body
+                    lastOpt = letter; field = "opt"
                 }
                 q != null -> append(line)
                 firstBadLine == null -> firstBadLine = line
             }
         }
         flush()
-        return McqParse(out, expected - duplicates, markers, firstBadLine)
+        return McqParse(out, expected - duplicates, markers, firstBadLine,
+            essaySkipped)
     }
 
     /** Rebuild reading lines from PDF text runs (best effort). */
@@ -1864,8 +1911,23 @@ class MainActivity : Activity() {
             var expected = 0
             var markers = 0
             var firstBad: String? = null
+            var essaySkipped = 0
+            var sourceName = "questions"
             var error: String? = null
             val qs = try {
+                try {
+                    contentResolver.query(uri, arrayOf(
+                        android.provider.OpenableColumns.DISPLAY_NAME),
+                        null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { sourceName = it }
+                    }
+                } catch (e: Exception) { }
+                if (sourceName == "questions")
+                    uri.lastPathSegment?.substringAfterLast('/')
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { sourceName = it }
                 val bytes = contentResolver.openInputStream(uri)?.use {
                     it.readBytes() } ?: ByteArray(0)
                 isPdf = bytes.size > 4 &&
@@ -1880,12 +1942,13 @@ class MainActivity : Activity() {
                 expected = parsed.expected
                 markers = parsed.markers
                 firstBad = parsed.firstBadLine
+                essaySkipped = parsed.essaySkipped
                 parsed.questions
             } catch (e: Exception) {
                 error = e.javaClass.simpleName; emptyList()
             }
             runOnUiThread {
-                if (qs.isNotEmpty()) showTraining(qs, expected)
+                if (qs.isNotEmpty()) showTraining(qs, expected, essaySkipped, sourceName)
                 else {
                     // Say why, not one toast for every case.
                     val reason = when {
@@ -1895,7 +1958,7 @@ class MainActivity : Activity() {
                         markers == 0 ->
                             "No question markers (Q: / Question:) found"
                         else -> "Questions were seen but none could " +
-                            "be read (options or answer key missing)"
+                            "be read (options missing)"
                     }
                     val details = buildString {
                         appendLine("File type: " +
@@ -1936,7 +1999,11 @@ class MainActivity : Activity() {
         (mcq.q + "|" + mcq.options.joinToString("|"))
             .lowercase().replace(Regex("\\s+"), " ").hashCode().toString()
 
-    private fun showTraining(questions: List<Mcq>, expected: Int = questions.size) {
+    private fun showTraining(questions: List<Mcq>,
+                             expected: Int = questions.size,
+                             essaySkipped: Int = 0,
+                             sourceName: String = "questions") {
+        val noKey = questions.any { it.answer < 0 }
         var index = 0
         val answers = mutableMapOf<Int, Int>()
         // Flagged = user says the key is wrong; never counted.
@@ -1950,15 +2017,90 @@ class MainActivity : Activity() {
             i !in flagged && choice == questions[i].answer }
         fun counted(): Int = questions.indices.count {
             it !in flagged && answers.containsKey(it) }
+        fun exportAnswers() {
+            val now = Date()
+            val stamp = SimpleDateFormat("yyyy-MM-dd HHmm", Locale.US)
+                .format(now)
+            val base = sourceName.substringBeforeLast('.', sourceName)
+            val fileName = "Orbit answers - $base - $stamp.txt"
+            val body = buildString {
+                appendLine("Orbit answers")
+                appendLine("Source: $sourceName")
+                appendLine("Date: " + SimpleDateFormat(
+                    "yyyy-MM-dd HH:mm", Locale.US).format(now))
+                appendLine("Solved: ${answers.size}/${questions.size}")
+                appendLine("الملف مفيهوش مفتاح إجابات")
+                questions.forEachIndexed { i, mcq ->
+                    appendLine()
+                    var stem = mcq.q.replace(Regex("\\s+"), " ").trim()
+                    if (stem.length > 100) stem = stem.take(99) + "…"
+                    appendLine("${mcq.number}. $stem")
+                    val choice = answers[i]
+                    if (choice == null)
+                        appendLine("Answer: — (not answered)")
+                    else appendLine("Answer: ${'A' + choice}) " +
+                        mcq.options[choice].replace(
+                            Regex("\\s+"), " ").trim())
+                }
+            }
+            try {
+                val dir = java.io.File(filesDir, "shared")
+                    .apply { mkdirs() }
+                val f = java.io.File(dir, fileName)
+                f.writeText(body, Charsets.UTF_8)
+                val uri = Uri.parse("content://app.orbit.shared/" +
+                    Uri.encode(f.name))
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    putExtra(Intent.EXTRA_SUBJECT, fileName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, fileName))
+            } catch (e: Exception) {
+                toast("Could not export answers")
+            }
+        }
         render = {
             val col = column()
             col.addView(backTitle("Training") { showTab(1) })
+            if (noKey) col.addView(hint(
+                "الملف مفيهوش مفتاح إجابات"))
+            if (essaySkipped > 0) col.addView(hint(
+                "${questions.size} questions with choices, " +
+                    "$essaySkipped essay skipped"))
             if (expected > questions.size)
                 col.addView(hint(L.t(
                     "Read ${questions.size} of $expected questions")))
             if (index >= questions.size) {
-                val total = questions.size - flagged.size
-                col.addView(title(L.t("Score") + "  ${score()} / $total"))
+                val keyed = questions.indices.count {
+                    questions[it].answer >= 0 && it !in flagged }
+                col.addView(title(L.t("Done")))
+                col.addView(hint("Answered ${answers.size} / " +
+                    "${questions.size}"))
+                if (keyed > 0) {
+                    col.addView(title(L.t("Score") +
+                        "  ${score()} / $keyed"))
+                    val wrong = questions.indices.filter { i ->
+                        questions[i].answer >= 0 && i !in flagged &&
+                            answers[i] != null &&
+                            answers[i] != questions[i].answer }
+                    if (wrong.isNotEmpty()) {
+                        col.addView(sectionLabel("Wrong answers"))
+                        wrong.forEach { i ->
+                            val mcq = questions[i]
+                            col.addView(hint("${mcq.number}. Yours: " +
+                                "${'A' + answers[i]!!}) " +
+                                "${mcq.options[answers[i]!!]} · " +
+                                "Correct: ${'A' + mcq.answer}) " +
+                                mcq.options[mcq.answer]))
+                        }
+                    }
+                }
+                if (noKey) col.addView(cardView("Export answers",
+                    "Share a txt file with your answers", "⇪") {
+                    exportAnswers()
+                })
                 if (flagged.isNotEmpty())
                     col.addView(hint(L.t("Flagged - not counted") +
                         ": ${flagged.size}"))
@@ -1970,7 +2112,15 @@ class MainActivity : Activity() {
             } else {
                 val mcq = questions[index]
                 val chosen = answers[index]
-                col.addView(hint("${index + 1} / ${questions.size}"))
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                topRow.addView(hint("${index + 1} / ${questions.size}"))
+                topRow.addView(chip(L.t("Finish"), false,
+                    outline = true) {
+                    index = questions.size; showExplain = false; render()
+                })
+                col.addView(topRow)
                 col.addView(TextView(this).apply {
                     text = mcq.q; textSize = 19f
                     typeface = Typeface.DEFAULT_BOLD
@@ -1980,11 +2130,19 @@ class MainActivity : Activity() {
                 mcq.options.forEachIndexed { i, opt ->
                     val optCard = cardView("${'A' + i})  $opt", "", null,
                         chevron = false) {
-                        if (chosen == null) {
+                        if (chosen == null || mcq.answer < 0) {
                             answers[index] = i; showExplain = false; render()
                         }
                     }
-                    if (chosen != null && (i == mcq.answer || i == chosen)) {
+                    if (chosen != null && mcq.answer < 0 && i == chosen) {
+                        optCard.background = GradientDrawable().apply {
+                            cornerRadius = dp(18).toFloat()
+                            setColor(blend(card, accent, 0.35f))
+                            setStroke(dp(1), accent)
+                        }
+                    }
+                    if (chosen != null && mcq.answer >= 0 &&
+                        (i == mcq.answer || i == chosen)) {
                         val good = i == mcq.answer
                         optCard.background = GradientDrawable().apply {
                             cornerRadius = dp(18).toFloat()
@@ -2000,7 +2158,7 @@ class MainActivity : Activity() {
                 }
                 if (chosen != null) {
                     val good = chosen == mcq.answer
-                    col.addView(TextView(this).apply {
+                    if (mcq.answer >= 0) col.addView(TextView(this).apply {
                         text = L.t(if (good) "Correct" else "Wrong")
                         textSize = 20f; typeface = Typeface.DEFAULT_BOLD
                         setTextColor(if (good) Color.rgb(46, 160, 67)
@@ -2016,7 +2174,7 @@ class MainActivity : Activity() {
                         row.addView(chip(L.t("Explain"), showExplain) {
                             showExplain = !showExplain; render()
                         })
-                    if (index !in flagged)
+                    if (mcq.answer >= 0 && index !in flagged)
                         row.addView(chip(L.t("This answer is correct"),
                             false, outline = true) {
                             flagged.add(index)
