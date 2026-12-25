@@ -460,3 +460,12 @@ tour taps. Long tours run overnight.
   stay unambiguous when compared line by line with a key.
 - Export ends with "Essay questions: N, not part of this export",
   so a choices-only export does not look incomplete.
+
+## v0.5.33 MCQ session persistence (2026-12-25)
+- Training progress (current question, answers, flagged, finished)
+  is saved per file content in preferences on every change.
+- Reopening the same file offers Continue / Start over with the
+  saved question and answered count; Tools shows a Continue
+  training card for the last unfinished file, reopening it
+  directly (persistable read grant taken when the file is picked).
+- Previous/Next navigation revisits answered questions and answers can be changed; picked MCQ files are copied into an in-app MCQ library listed in Tools, each file keeping separate progress.

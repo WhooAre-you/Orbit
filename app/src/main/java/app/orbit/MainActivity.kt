@@ -1912,7 +1912,8 @@ class MainActivity : Activity() {
         return sb.toString()
     }
 
-    private fun loadMcq(uri: Uri) {
+    private fun loadMcq(uri: Uri, autoResume: Boolean = false) {
+        takePersistable(uri)
         toast("Loading…")
         Thread {
             var isPdf = false
@@ -1939,6 +1940,35 @@ class MainActivity : Activity() {
                         ?.let { sourceName = it }
                 val bytes = contentResolver.openInputStream(uri)?.use {
                     it.readBytes() } ?: ByteArray(0)
+                // Keep a copy in Orbit's MCQ library so the file can
+                // be solved any time, each with its own progress.
+                try {
+                    val dir = java.io.File(filesDir, "mcq")
+                        .apply { mkdirs() }
+                    val already = uri.path?.startsWith(dir.path) == true
+                    if (!already && bytes.isNotEmpty()) {
+                        val id = bytes.contentHashCode().toString()
+                        val safe = sourceName.replace(
+                            Regex("[^A-Za-z0-9._-]"), "_")
+                        val f = java.io.File(dir, "$id-$safe")
+                        if (!f.exists()) f.writeBytes(bytes)
+                        val lib = try { org.json.JSONArray(
+                            prefs.getString("mcq_library", "[]") ?: "[]")
+                        } catch (e: Exception) { org.json.JSONArray() }
+                        var found = false
+                        for (j in 0 until lib.length())
+                            if (lib.optJSONObject(j)
+                                    ?.optString("path") == f.path)
+                                found = true
+                        if (!found) {
+                            lib.put(org.json.JSONObject()
+                                .put("name", sourceName)
+                                .put("path", f.path))
+                            prefs.edit().putString("mcq_library",
+                                lib.toString()).apply()
+                        }
+                    }
+                } catch (e: Exception) { }
                 isPdf = bytes.size > 4 &&
                     String(bytes, 0, 4, Charsets.ISO_8859_1) == "%PDF"
                 val text = if (isPdf) {
@@ -1957,7 +1987,7 @@ class MainActivity : Activity() {
                 error = e.javaClass.simpleName; emptyList()
             }
             runOnUiThread {
-                if (qs.isNotEmpty()) showTraining(qs, expected, essaySkipped, sourceName)
+                if (qs.isNotEmpty()) showTraining(qs, expected, essaySkipped, sourceName, uri.toString(), autoResume)
                 else {
                     // Say why, not one toast for every case.
                     val reason = when {
@@ -2011,16 +2041,82 @@ class MainActivity : Activity() {
     private fun showTraining(questions: List<Mcq>,
                              expected: Int = questions.size,
                              essaySkipped: Int = 0,
-                             sourceName: String = "questions") {
+                             sourceName: String = "questions",
+                             sourceUri: String = "",
+                             autoResume: Boolean = false) {
         val noKey = questions.none { it.answer >= 0 }
         var index = 0
         val answers = mutableMapOf<Int, Int>()
+        // Session persistence: progress is saved per file content, so
+        // leaving the app and reopening the same file resumes at the
+        // same question with the same answers/score/flags.
+        val sessionId = questions.joinToString("|") { mcqKey(it) }
+            .hashCode().toString()
+        val sessionKey = "mcq_session_$sessionId"
+        var finished = false
+        fun saveSession() {
+            try {
+                val o = org.json.JSONObject()
+                o.put("index", index); o.put("finished", finished)
+                o.put("source", sourceName); o.put("total", questions.size)
+                val a = org.json.JSONObject()
+                answers.forEach { (k, v) -> a.put(k.toString(), v) }
+                o.put("answers", a)
+                // flagged is declared below; filled by saveFlagged()
+                prefs.edit().putString(sessionKey, o.toString())
+                    .putString("mcq_last", org.json.JSONObject()
+                        .put("uri", sourceUri).put("source", sourceName)
+                        .put("index", index)
+                        .put("answered", answers.size)
+                        .put("total", questions.size)
+                        .put("finished", finished).toString())
+                    .apply()
+            } catch (e: Exception) { }
+        }
         // Flagged = user says the key is wrong; never counted.
         val flagged = questions.indices.filter {
             prefs.getStringSet("mcq_flagged", emptySet())
                 ?.contains(mcqKey(questions[it])) == true
         }.toMutableSet()
         var showExplain = false
+        fun saveFlagged() {
+            try {
+                val raw = prefs.getString(sessionKey, null) ?: return
+                val o = org.json.JSONObject(raw)
+                o.put("flagged", org.json.JSONArray(flagged.toList()))
+                prefs.edit().putString(sessionKey, o.toString()).apply()
+            } catch (e: Exception) { }
+        }
+        fun saveAll() { saveSession(); saveFlagged() }
+        fun restoreSession(): Boolean {
+            return try {
+                val raw = prefs.getString(sessionKey, null)
+                    ?: return false
+                val o = org.json.JSONObject(raw)
+                if (o.optInt("total", -1) != questions.size) return false
+                index = o.optInt("index", 0)
+                    .coerceIn(0, questions.size)
+                finished = o.optBoolean("finished", false)
+                if (finished) index = questions.size
+                answers.clear()
+                val a = o.optJSONObject("answers")
+                if (a != null) {
+                    val keys = a.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val i = k.toIntOrNull() ?: continue
+                        if (i in questions.indices)
+                            answers[i] = a.optInt(k)
+                    }
+                }
+                val f = o.optJSONArray("flagged")
+                if (f != null) for (j in 0 until f.length()) {
+                    val i = f.optInt(j, -1)
+                    if (i in questions.indices) flagged.add(i)
+                }
+                index > 0 || answers.isNotEmpty() || finished
+            } catch (e: Exception) { false }
+        }
         lateinit var render: () -> Unit
         fun score(): Int = answers.count { (i, choice) ->
             i !in flagged && choice == questions[i].answer }
@@ -2083,6 +2179,8 @@ class MainActivity : Activity() {
             }
         }
         render = {
+            finished = index >= questions.size
+            saveAll()
             val col = column()
             col.addView(backTitle("Training") { showTab(1) })
             if (noKey) col.addView(warningBanner(
@@ -2151,9 +2249,7 @@ class MainActivity : Activity() {
                 mcq.options.forEachIndexed { i, opt ->
                     val optCard = cardView("${'A' + i})  $opt", "", null,
                         chevron = false) {
-                        if (chosen == null || mcq.answer < 0) {
-                            answers[index] = i; showExplain = false; render()
-                        }
+                        answers[index] = i; showExplain = false; render()
                     }
                     if (chosen != null && mcq.answer < 0 && i == chosen) {
                         optCard.background = GradientDrawable().apply {
@@ -2177,6 +2273,17 @@ class MainActivity : Activity() {
                     }
                     col.addView(optCard)
                 }
+                val navRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                }
+                if (index > 0) navRow.addView(chip(
+                    "‹ " + L.t("Previous"), false, outline = true) {
+                    index--; showExplain = false; render()
+                })
+                navRow.addView(chip(L.t("Next") + " ›", true) {
+                    index++; showExplain = false; render()
+                })
+                col.addView(navRow)
                 if (chosen != null) {
                     val good = chosen == mcq.answer
                     if (mcq.answer >= 0) col.addView(TextView(this).apply {
@@ -2207,9 +2314,6 @@ class MainActivity : Activity() {
                                 .apply()
                             render()
                         })
-                    row.addView(chip(L.t("Next") + " ›", true) {
-                        index++; showExplain = false; render()
-                    })
                     col.addView(row)
                     if (showExplain && mcq.explanation.isNotBlank())
                         col.addView(TextView(this).apply {
@@ -2224,7 +2328,38 @@ class MainActivity : Activity() {
             }
             showOverlay(scroll(col)) { showTab(1) }
         }
-        render()
+        val savedIndex = try {
+            org.json.JSONObject(prefs.getString(sessionKey, "{}") ?: "{}")
+                .optInt("index", 0)
+        } catch (e: Exception) { 0 }
+        val savedAnswered = try {
+            org.json.JSONObject(prefs.getString(sessionKey, "{}") ?: "{}")
+                .optJSONObject("answers")?.length() ?: 0
+        } catch (e: Exception) { 0 }
+        val hasSaved = savedIndex > 0 || savedAnswered > 0
+        if (hasSaved && !autoResume) {
+            val dlg = AlertDialog.Builder(this, R.style.OrbitDialog)
+                .setTitle(sourceName)
+                .setMessage("Saved progress: question " +
+                    "${minOf(savedIndex + 1, questions.size)} / " +
+                    "${questions.size}, answered $savedAnswered")
+                .setPositiveButton("Continue") { _, _ ->
+                    restoreSession(); render()
+                }
+                .setNegativeButton("Start over") { _, _ ->
+                    index = 0; answers.clear(); finished = false
+                    render()
+                }
+                .setCancelable(false)
+                .show()
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+                ?.setTextColor(textMain)
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE)
+                ?.setTextColor(textMain)
+        } else {
+            if (autoResume) restoreSession()
+            render()
+        }
     }
 
     // ---------- Tools ----------
@@ -2257,10 +2392,40 @@ class MainActivity : Activity() {
             showCalculatorTool()
         })
         col.addView(sectionLabel("Training"))
+        val lastMcq = try {
+            org.json.JSONObject(prefs.getString("mcq_last", "{}") ?: "{}")
+        } catch (e: Exception) { org.json.JSONObject() }
+        val lastUri = lastMcq.optString("uri", "")
+        if (lastUri.isNotBlank() && !lastMcq.optBoolean("finished", false)) {
+            col.addView(cardView("Continue training",
+                "${lastMcq.optString("source", "questions")} · " +
+                    "question ${lastMcq.optInt("index", 0) + 1} / " +
+                    "${lastMcq.optInt("total", 0)} · answered " +
+                    "${lastMcq.optInt("answered", 0)}", "▶") {
+                loadMcq(Uri.parse(lastUri), autoResume = true)
+            })
+        }
         col.addView(cardView("Training",
             "MCQ file, one question at a time", "✓") {
             pickTextFile { uri -> loadMcq(uri) }
         })
+        val mcqLib = try { org.json.JSONArray(
+            prefs.getString("mcq_library", "[]") ?: "[]")
+        } catch (e: Exception) { org.json.JSONArray() }
+        if (mcqLib.length() > 0) {
+            col.addView(sectionLabel("MCQ library"))
+            for (j in 0 until mcqLib.length()) {
+                val item = mcqLib.optJSONObject(j) ?: continue
+                val path = item.optString("path", "")
+                val name = item.optString("name", "questions")
+                if (path.isBlank() ||
+                    !java.io.File(path).exists()) continue
+                col.addView(cardView(name,
+                    "Saved in Orbit · tap to solve", "▤") {
+                    loadMcq(Uri.fromFile(java.io.File(path)))
+                })
+            }
+        }
         col.addView(sectionLabel("Code"))
         col.addView(cardView("HTML editor", "Write HTML, preview below", "⌨") {
             showCodeFiles("html")
@@ -4532,7 +4697,8 @@ class MainActivity : Activity() {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES,
                 arrayOf("text/plain", "application/json", "text/markdown", "application/pdf"))
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
         startActivityForResult(intent, REQ_PDFS)
     }
