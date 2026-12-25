@@ -469,3 +469,20 @@ tour taps. Long tours run overnight.
   training card for the last unfinished file, reopening it
   directly (persistable read grant taken when the file is picked).
 - Previous/Next navigation revisits answered questions and answers can be changed; picked MCQ files are copied into an in-app MCQ library listed in Tools, each file keeping separate progress.
+
+## v0.5.34 unified Library (2026-12-25)
+- One library list (Home card with count + Tools) replacing the
+  MCQ library section: the existing mcq_library array expanded in
+  place, no second array - each item gains kind drill/pdf,
+  lastOpened, progress {solved,total}. Drill files stay copied in
+  filesDir/mcq; PDFs not copied, URI + persistable grant only.
+  Old name+path items still read; already-opened PDFs fold in.
+- Row: name, type, relative last opened (today/yesterday/N days),
+  solved progress x of y. Row tap opens (PDF at last page/rotation/
+  night/highlights); Solve chip opens Training on the same file.
+- Progress mcq_progress_<key>: last question, updated time, per
+  answered question index + short hash of question text + choice;
+  written every tap. Hash mismatch drops only that answer.
+  v0.5.33 content-keyed sessions migrate on first open.
+- Continue x/y / Start over sheet on open; Start over clears only
+  that file. Training takes persistable read permission.
